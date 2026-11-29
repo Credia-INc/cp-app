@@ -123,3 +123,23 @@ test('malformed or non-object messages are ignored without dropping the room', (
   host.say({ type: 'utterance', original: 'still secure' });
   assert.equal(guest.messages.filter(m => m.original === 'still secure').length, 1);
 });
+
+test('repeated room guesses are limited per socket without affecting valid members', () => {
+  const { socket } = start();
+  const host = socket(), attacker = socket();
+  const room = create(host, 'Host');
+  for (let i = 0; i < 8; i++) {
+    attacker.say({ type: 'join', room: 'ZZZZ', name: 'Guest' });
+    assert.equal(last(attacker, 'error').error, 'Room not found');
+  }
+  attacker.say({ type: 'join', room, name: 'Guest' });
+  assert.equal(last(attacker, 'error').error, 'Too many join attempts');
+  assert.equal(last(attacker, 'joined'), undefined);
+
+  const invited = socket();
+  invited.say({ type: 'join', room, name: 'Invited' });
+  assert.equal(last(invited, 'joined').room, room);
+  host.say({ type: 'utterance', original: 'permitted' });
+  assert.equal(invited.messages.filter(m => m.original === 'permitted').length, 1);
+  assert.equal(attacker.messages.filter(m => m.original === 'permitted').length, 0);
+});
