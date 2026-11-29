@@ -103,3 +103,16 @@ test('partial captions use textContent and do not invent translated speech', () 
   assert.doesNotMatch(html,/document\.getElementById\('attPartialText'\)\.innerHTML = txt/);
   assert.match(html,/if\(view\.translated && view\.text\) speakConf\(view\.text, confJoinLang\.code\)/);
 });
+
+test('conference latency diagnostics retain only numeric timings', () => {
+  assert.match(html, /CONF_SEGMENTATION_SILENCE_MS = 650/);
+  assert.match(html, /Speech_SegmentationSilenceTimeoutMs/);
+  assert.match(html, /SpeechServiceResponse_RecognitionLatencyMs/);
+  assert.match(html, /window\.LQConferenceDiagnostics = \(\) =>/);
+  const from = html.indexOf('window.LQConferenceDiagnostics = ');
+  const to = html.indexOf('function confTargetSet(', from);
+  assert.ok(from > 0 && to > from);
+  const snippet = html.slice(from, to);
+  assert.doesNotMatch(snippet, /transcript|speakerName|rawAudio|utteranceText/i);
+  assert.match(html, /if\(confRecognizer !== activeConfRecognizer\) return/);
+});
