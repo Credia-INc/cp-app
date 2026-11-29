@@ -1646,7 +1646,22 @@ function speakConf(text, code){
 }
 let confRecognizer = null;
 let confActive = false;
-let confCurrentTargets = []; // tracks languages the active recognizer is translating to
+let confCurrentTargets = []; // tracks the effective recognition targets
+// Azure cannot be asked to translate directly into Haitian Creole ('ht').
+// Compute one deterministic target set so roster refreshes don't repeatedly
+// stop the microphone when a language is unsupported or over capacity.
+function confTargetSet(attendeeCodes, speakerName) {
+  const speakerCode = LANG_TRANS[speakerName];
+  const supported = new Set(Object.values(LANG_TRANS).filter(code => code !== 'ht'));
+  const desired = [...(attendeeCodes || []), ...CONF_TARGETS.map(name => LANG_TRANS[name])];
+  return [...new Set(desired.filter(code => supported.has(code) && code !== speakerCode))].slice(0, 6);
+}
+function confTargetsChanged(attendeeCodes) {
+  const desired = confTargetSet(attendeeCodes, confLang.name);
+  return desired.length !== confCurrentTargets.length ||
+    desired.some((code, i) => code !== confCurrentTargets[i]);
+}
+
 
 function escapeHtml(s){
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1656,7 +1671,7 @@ function toggleConference(){
   if(confActive){ stopConference(); } else { startConference(); }
 }
 
-async function startConference(){
+async function startConference(options = {}){
   const btn = document.getElementById('confBtn');
   if(typeof SpeechSDK === 'undefined'){
     alert('Speech engine unavailable — check your connection and reload.');
@@ -1671,18 +1686,16 @@ async function startConference(){
     const cfg = SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
     window.__confTk = tk;
     cfg.speechRecognitionLanguage = LANG_SPEECH[confLang.name] || 'en-US';
-    // Build targets: actual attendee languages first (so they always hear the speaker),
-    // then fill from CONF_TARGETS. Azure max = 6 target languages.
+    // Up to six supported Azure target languages; never mislabel French as Creole.
     const attendeeLangs = (CPRemote.peers || []).map(p => p.lang).filter(Boolean);
-    const baseLangs = CONF_TARGETS.filter(n => n !== confLang.name).map(n => LANG_TRANS[n]).filter(Boolean);
-    const targets = [...new Set([...attendeeLangs, ...baseLangs])].slice(0, 6);
+    const targets = confTargetSet(attendeeLangs, confLang.name);
     confCurrentTargets = [...targets];
     targets.forEach(t => cfg.addTargetLanguage(t));
 
     const audio = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
     confRecognizer = new SpeechSDK.TranslationRecognizer(cfg, audio);
 
-    document.getElementById('confTranscript').innerHTML = '';
+    if(!options.preserveTranscript) document.getElementById('confTranscript').innerHTML = '';
     highlightConfSpeaker(confLang.name);
 
     confRecognizer.recognizing = (s, e) => { if(e.result.text) showConfInterim(e.result.text); };
@@ -1710,8 +1723,10 @@ function stopConference(label){
   if(btn) btn.textContent = label || '▶ Start live session';
   clearConfInterim();
   if(confRecognizer){
-    try{ confRecognizer.stopContinuousRecognitionAsync(() => { confRecognizer.close(); confRecognizer = null; }); }
-    catch(e){ confRecognizer = null; }
+    const oldRecognizer = confRecognizer;
+    confRecognizer = null;
+    try{ oldRecognizer.stopContinuousRecognitionAsync(() => { oldRecognizer.close(); }); }
+    catch(e){ try{ oldRecognizer.close(); }catch(_){} }
   }
   document.querySelectorAll('.participant-card').forEach(c => {
     c.classList.remove('speaking');
@@ -2133,10 +2148,10 @@ CPRemote.on((type, data) => {
   // restart the recognizer so their language is included (simultaneous for all listeners)
   if(type === 'roster' && confActive && !confAttendeeActive) {
     const attendees = (data.participants || []);
-    const needsRestart = attendees.some(p => p.lang && !confCurrentTargets.includes(p.lang));
-    if(needsRestart) {
-      stopConference('⏳ Adding language…');
-      setTimeout(() => startConference(), 700);
+    if(confTargetsChanged(attendees.map(p => p.lang))) {
+      // Retain the real conference transcript across unavoidable Azure restarts.
+      stopConference('⏳ Updating languages…');
+      setTimeout(() => startConference({preserveTranscript:true}), 700);
     }
     return;
   }
