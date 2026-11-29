@@ -1689,7 +1689,9 @@
       // Le détenteur de la parole est parti : la discussion redevient libre
       if (S.isChair && S.floor && !S.roster.some(p => p.id === S.floor)) setFloor(null);
       // Nouveau venu pendant que ma caméra tourne : je lui propose la connexion
-      if (S.videoOn) {
+      // A new participant must receive a WebRTC offer even when only the
+      // original microphone (without video) is active.
+      if (S.videoOn || S.voiceStream) {
         for (const p of S.roster) {
           if (p.id && p.id !== S.selfId && !S.peers.has(p.id)) startOffer(p.id);
         }
