@@ -43,11 +43,14 @@ jobs:
       - name: Vérification de sécurité — jetons Azure
         run: node --test tests/token-guard.test.cjs
 
-      - name: Two-Way — passage automatique
-        run: node --test tests/twoway-handoff.test.cjs
+      - name: Régression — cache du jeton Azure
+        run: node --test tests/token-cache.test.cjs
 
       - name: Régression — isolation des salles WebSocket
         run: node --test tests/ws-room-isolation.test.cjs
+
+      - name: Two-Way — passage automatique
+        run: node --test tests/twoway-handoff.test.cjs
 
       # ══ BLOQUANT ═════════════════════════════════════════════════════
       # cp-meet.js porte le canal de sortie audio unique, le collecteur de
