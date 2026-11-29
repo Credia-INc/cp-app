@@ -315,7 +315,7 @@
     nl: 'nl-NL-MaartenNeural',  pl: 'pl-PL-MarekNeural',
     sv: 'sv-SE-MattiasNeural',  tr: 'tr-TR-AhmetNeural',
     sw: 'sw-KE-RafikiNeural',   el: 'el-GR-NestorasNeural',
-    vi: 'vi-VN-NamMinhNeural',  ht: 'fr-CA-JeanNeural',
+    vi: 'vi-VN-NamMinhNeural',
   };
 
   function speakTranslation(m) {
@@ -327,6 +327,27 @@
     state.ttsQueue = state.ttsQueue.then(() => new Promise(async (resolve) => {
       try {
         const ctx = getAudioCtx(); // always use pre-unlocked AudioContext
+          if (state.myLang === 'ht') {
+            // Never pronounce Haitian Creole using a French Azure voice.
+            const r = await fetch(HT_TTS_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text }),
+            });
+            if (!r.ok) {
+              console.warn('[CPRemote] Haitian Creole audio unavailable:', r.status);
+              resolve();
+              return;
+            }
+            const data = await r.arrayBuffer();
+            const decoded = await ctx.decodeAudioData(data.slice(0));
+            const src = ctx.createBufferSource();
+            src.buffer = decoded;
+            src.connect(ctx.destination);
+            src.onended = resolve;
+            src.start(0);
+            return;
+          }
           // Azure TTS REST API — bypass SDK's internal AudioContext (which starts suspended)
           const creds = await getAzureToken();
           const voice = TTS_VOICES[state.myLang] || 'en-US-GuyNeural';
