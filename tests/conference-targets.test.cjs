@@ -78,3 +78,28 @@ test('cancellation of a previous recognizer cannot stop the new conference sessi
   assert.match(html, /const activeConfRecognizer = confRecognizer;/);
   assert.match(html, /if\(confRecognizer === activeConfRecognizer\) stopConference\('▶ Resume session'\)/);
 });
+
+test('attendee rendering never mislabels the original speech as a translation', () => {
+  const from = html.indexOf('function conferenceAttendeeText(');
+  const end = html.indexOf('// Wire up CPRemote events for conference attendees', from);
+  assert.ok(from >= 0 && end > from);
+  const ctx = {};
+  vm.runInNewContext(html.slice(from,end) + '\nthis.choose=conferenceAttendeeText;',ctx);
+  const noTranslation = ctx.choose({srcLang:'en',original:'I agree',translations:{}}, 'ht');
+  assert.equal(noTranslation.translated,false);
+  assert.match(noTranslation.text,/unavailable/i);
+  const withTranslation = ctx.choose({srcLang:'en',original:'I agree',translations:{fr:"Je suis d'accord"}}, 'fr');
+  assert.equal(withTranslation.translated,true);
+  assert.equal(withTranslation.text,"Je suis d'accord");
+  const native = ctx.choose({srcLang:'en',original:'I agree',translations:{}}, 'en');
+  assert.equal(native.translated,true);
+  assert.equal(native.text,'I agree');
+});
+
+test('partial captions use textContent and do not invent translated speech', () => {
+  assert.match(html, /showConfInterim\(e\.result\.text, e\.result\.translations, targets\)/);
+  assert.match(html, /partials\[code\] = value/);
+  assert.match(html,/document\.getElementById\('attPartialText'\)\.textContent = view\.translated \? view\.text : ''/);
+  assert.doesNotMatch(html,/document\.getElementById\('attPartialText'\)\.innerHTML = txt/);
+  assert.match(html,/if\(view\.translated && view\.text\) speakConf\(view\.text, confJoinLang\.code\)/);
+});
