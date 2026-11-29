@@ -80,3 +80,23 @@ test('explicit call termination and language changes invalidate late handoffs', 
   }
   assert.match(meet,/return ttsQueue; \/\/ Resolve only when single iOS-safe playback has finished/);
 });
+
+test('Azure failure cannot leave Two-Way falsely listening', () => {
+  const fn = html.slice(html.indexOf('function failTwoWayRecognition('),html.indexOf('async function startListening(){'));
+  assert.match(fn,/twoWayAutoRunning = false/);
+  assert.match(fn,/\+\+twoWaySessionId/);
+  assert.match(fn,/if\(isListening\) stopListening\(\)/);
+  assert.match(fn,/if\(isListeningB\) stopListeningB\(\)/);
+  assert.match(fn,/showMicError\(/);
+});
+
+test('Creole is never secretly substituted by French', () => {
+  assert.match(html,/if\(!checkTwoWayLanguages\(sessionId\)\) return/);
+  assert.doesNotMatch(html,/targetLang === 'ht' \? 'fr' : targetLang/);
+  assert.match(html,/Haitian Creole speech\/translation is not yet available/);
+});
+
+test('closing a recognizer never targets a newer instance', () => {
+  assert.match(html,/const old = azureRecognizer;\s*azureRecognizer = null;\s*try\{ old\.stopContinuousRecognitionAsync/);
+  assert.match(html,/const old = azureRecognizerB;\s*azureRecognizerB = null;\s*try\{ old\.stopContinuousRecognitionAsync/);
+});
