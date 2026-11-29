@@ -199,3 +199,25 @@ test('browser forwards signals, keeps peer IDs and offers original voice to late
   assert.match(remote,/state\.onEvent\(m\.type, m\)/);
   assert.match(meet,/if \(S\.videoOn \|\| S\.voiceStream\)/);
 });
+
+test('audio chunks are attributed to the real socket, not a forged name', () => {
+  const { socket } = start();
+  const host = socket(), guest = socket();
+  const room = create(host, 'Host');
+  guest.say({ type: 'join', room, name: 'Guest' });
+  const actual = last(guest, 'joined').selfId;
+  guest.say({ type: 'audio_chunk', from: 'other-user', data: 'AA==', mimeType: 'audio/webm' });
+  const message = last(host, 'audio_chunk');
+  assert.equal(message.from, actual);
+  assert.equal(message.fromId, actual);
+});
+
+test('original voice handles disconnects and reports whether WebRTC started', () => {
+  const meet = fs.readFileSync(path.join(__dirname, '..', 'cp-meet.js'), 'utf8');
+  const remote = fs.readFileSync(path.join(__dirname, '..', 'cp-remote.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.match(meet,/return startVoice\(\)\.then\(ok =>/);
+  assert.match(meet,/recordSessionEnd\(\);\s*stopVoice\(\);\s*stopCam\(\);/);
+  assert.match(remote,/get selfId\(\)\s*\{ return state\.selfId; \}/);
+  assert.match(html,/p\.id \? p\.id !== CPRemote\.selfId/);
+});
