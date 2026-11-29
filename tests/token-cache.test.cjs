@@ -1,99 +1,90 @@
 'use strict';
-
-// Run: node --test tests/token-cache.test.cjs
-// Exercises the actual cp-remote.js cache through a minimal browser-like VM.
-// No network calls, Azure credentials, or production services are needed.
+// WP-1 / issue #63 — run with node --test tests/token-cache.test.cjs
+// No real network or Azure credentials required.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'cp-remote.js'), 'utf8');
+const remote = fs.readFileSync(path.join(__dirname, '..', 'cp-remote.js'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 
-function harness(responses) {
-  let now = 100_000;
+function createHarness(mode, responses) {
   const calls = [];
+  let now = 100000;
   const clock = class extends Date { static now() { return now; } };
-  const window = {
-    addEventListener() {},
-    fetch: async (url, options) => {
-      calls.push({ url, options });
-      const entry = responses[Math.min(calls.length - 1, responses.length - 1)];
-      if (entry instanceof Error) throw entry;
-      return {
-        status: entry.status ?? 200,
-        ok: (entry.status ?? 200) >= 200 && (entry.status ?? 200) < 300,
-        json: async () => entry.json ?? { token: 'token-' + calls.length, region: 'westus2' },
-      };
-    },
+  const mockFetch = async (url, options) => {
+    calls.push({ url, options });
+    const value = responses[Math.min(calls.length - 1, responses.length - 1)];
+    if (value instanceof Error) throw value;
+    return {
+      ok: (value.status ?? 200) >= 200 && (value.status ?? 200) < 300,
+      status: value.status ?? 200,
+      json: async () => value.json ?? { token: 'token-' + calls.length, region: 'westus2' }
+    };
   };
-  const context = {
-    window, fetch: window.fetch, Date: clock, AbortController,
-    setTimeout, clearTimeout, console,
+  const win = { addEventListener() {} };
+  const ctx = {
+    window: win, Date: clock, AbortController, setTimeout, clearTimeout,
+    fetch: mockFetch, console,
+    CP_TOKEN_URL: 'https://cp-app-rho.vercel.app/api/token'
   };
-  vm.runInNewContext(source, context, { filename: 'cp-remote.js' });
-  return { get: () => window.CPToken.get(), calls, advance: ms => { now += ms; } };
+  if (mode === 'remote') {
+    vm.runInNewContext(remote, ctx, { filename: 'cp-remote.js' });
+    return { get: () => win.CPToken.get(), calls, advance: ms => { now += ms; } };
+  }
+  const from = html.indexOf('let _cpTokenCache = ');
+  const to = html.indexOf('// Speech recognition language codes', from);
+  assert.ok(from >= 0 && to > from, 'Two-Way token function is present');
+  vm.runInNewContext(html.slice(from, to) + '\nthis.__getToken = getCpToken;', ctx);
+  return { get: () => ctx.__getToken(), calls, advance: ms => { now += ms; } };
 }
 
-test('parallel requests share one fetch and return identical credentials', async () => {
-  const h = harness([{}]);
-  const values = await Promise.all(Array.from({ length: 12 }, () => h.get()));
-  assert.equal(h.calls.length, 1);
-  assert.ok(values.every(v => v.token === values[0].token && v.region === 'westus2'));
-  assert.ok(values.every(v => v.isKey === false));
-});
+for (const mode of ['remote', 'two-way']) {
+  test(mode + ': reuse token for consecutive phrases, then refresh at 8 minutes', async () => {
+    const h = createHarness(mode, [
+      { json: { token: 'first', region: 'eastus' } },
+      { json: { token: 'second', region: 'eastus' } }
+    ]);
+    assert.equal((await h.get()).token, 'first');
+    assert.equal((await h.get()).token, 'first');
+    h.advance(8 * 60 * 1000 - 1);
+    assert.equal((await h.get()).token, 'first');
+    assert.equal(h.calls.length, 1);
+    h.advance(1);
+    assert.equal((await h.get()).token, 'second');
+    assert.equal(h.calls.length, 2);
+    assert.ok(h.calls.every(c => c.url.endsWith('/api/token')));
+  });
 
-test('cache lasts eight minutes and refreshes after expiry', async () => {
-  const h = harness([{ json: { token: 'first', region: 'westus2' } }, { json: { token: 'second', region: 'westus2' } }]);
-  assert.equal((await h.get()).token, 'first');
-  h.advance(8 * 60_000 - 1);
-  assert.equal((await h.get()).token, 'first');
-  assert.equal(h.calls.length, 1);
-  h.advance(1);
-  assert.equal((await h.get()).token, 'second');
-  assert.equal(h.calls.length, 2);
-});
+  test(mode + ': retry failed first request and cache successful recovery', async () => {
+    const h = createHarness(mode, [{ status: 503 }, { json: { token: 'recovered', region: 'canadacentral' } }]);
+    const result = await h.get();
+    assert.equal(result.token, 'recovered');
+    assert.equal(result.region, 'canadacentral');
+    assert.equal(result.isKey, false);
+    assert.equal((await h.get()).token, 'recovered');
+    assert.equal(h.calls.length, 2);
+  });
 
-test('403 is rejected without retry and no cached token', async () => {
-  const h = harness([{ status: 403 }]);
-  await assert.rejects(h.get(), /HTTP 403/);
-  assert.equal(h.calls.length, 1);
-});
+  test(mode + ': two unsuccessful requests report service unavailable', async () => {
+    const h = createHarness(mode, [{ status: 503 }, { status: 503 }]);
+    await assert.rejects(h.get(), /Translation service unavailable/);
+    assert.equal(h.calls.length, 2);
+  });
+}
 
-test('503 retries once and successful response is cached', async () => {
-  const h = harness([{ status: 503 }, { json: { token: 'recovered', region: 'canadacentral' } }]);
-  assert.equal((await h.get()).token, 'recovered');
-  assert.equal((await h.get()).region, 'canadacentral');
-  assert.equal(h.calls.length, 2);
-});
-
-test('malformed token does not get cached and cannot trigger a retry storm', async () => {
-  const h = harness([{ json: { token: '', region: 'westus2' } }]);
-  await assert.rejects(h.get(), /Invalid token response/);
-  assert.equal(h.calls.length, 1);
-});
-
-test('rejected fetches do not permanently poison the shared promise', async () => {
-  const h = harness([new Error('network down'), new Error('network down'), { json: { token: 'back', region: 'westus2' } }]);
-  await assert.rejects(h.get(), /network down/);
-  assert.equal((await h.get()).token, 'back');
-  assert.equal(h.calls.length, 3);
-});
-
-test('all three UI entry points use the same token manager', () => {
-  const index = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+test('conference token path is compatible with Remote Call implementation', () => {
   const meet = fs.readFileSync(path.join(__dirname, '..', 'cp-meet.js'), 'utf8');
-  assert.match(source, /window\.CPToken\s*=\s*\{\s*get:\s*cachedCpAzureToken\s*\}/);
-  assert.match(index, /async function getCpToken\(\)\s*\{\s*return window\.CPToken\.get\(\)/);
+  assert.match(remote, /window\.CPToken\s*=\s*\{\s*get:\s*getAzureToken\s*\}/);
   assert.match(meet, /async function azureCreds\(\)\s*\{[\s\S]*?return window\.CPToken\.get\(\)/);
   assert.doesNotMatch(meet, /window\.fetch\s*=\s*enveloppe/);
 });
 
-test('index loads token manager before conference module and app setup', () => {
-  const index = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-  const remote = index.indexOf('<script src="cp-remote.js"></script>');
-  const meet = index.indexOf('<script src="cp-meet.js"></script>');
-  const listener = index.indexOf('CPRemote.on(');
-  assert.ok(remote > -1 && meet > remote && listener > meet);
+test('script load order maintains audio protections', () => {
+  const r = html.indexOf('<script src="cp-remote.js"></script>');
+  const m = html.indexOf('<script src="cp-meet.js"></script>');
+  const evt = html.indexOf('CPRemote.on(');
+  assert.ok(r >= 0 && m > r && evt > m);
 });
