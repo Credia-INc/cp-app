@@ -54,58 +54,50 @@
   // Returns {token, region, isKey:false} — token is always served by the CP server.
   // Everyone shares the same Azure key via the server; no per-user key required.
 
-  // Share the same short-lived Azure token between Two-Way, Remote Call and
-  // concurrent callers. The cache exists only in this browser tab's memory.
-  // Do not persist or log credentials. The server remains responsible for auth.
-  function sharedCpAzureToken(url) {
-    if (!window.__cpAzureTokenRequest) {
-      const entries = new Map();
-      window.__cpAzureTokenRequest = function (endpoint) {
-        let item = entries.get(endpoint);
-        const now = Date.now();
-        if (item && item.value && now < item.exp) return Promise.resolve(item.value);
-        if (item && item.pending) return item.pending;
-        item = item || { value: null, exp: 0, pending: null };
-        entries.set(endpoint, item);
-
-        const request = async (timeoutMs) => {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-          try {
-            const response = await fetch(endpoint, { signal: ctrl.signal, cache: 'no-store' });
-            // Authentication/configuration errors must not be hidden by a retry.
-            if (response.status === 401 || response.status === 403) {
-              throw Object.assign(new Error('Token service denied access'), { fatal: true });
-            }
-            if (!response.ok) throw new Error('Token service HTTP ' + response.status);
-            const data = await response.json();
-            if (!data || typeof data.token !== 'string' || !data.token ||
-                typeof data.region !== 'string' || !data.region) {
-              throw Object.assign(new Error('Invalid token response'), { fatal: true });
-            }
-            return { token: data.token, region: data.region, isKey: false };
-          } finally { clearTimeout(timer); }
-        };
-
-        item.pending = (async () => {
-          let value;
-          try { value = await request(5000); }
-          catch (error) {
-            if (error.fatal) throw error;
-            value = await request(45000);
-          }
-          item.value = value;
-          item.exp = Date.now() + 8 * 60 * 1000;
-          return value;
-        })().finally(() => { item.pending = null; });
-        return item.pending;
-      };
+  // One tab-scoped cache for Two-Way, Remote Call and Conference.
+  // No credentials are written to storage or logs. Never intercept global fetch.
+  const CP_TOKEN_TTL_MS = 8 * 60 * 1000;
+  const CP_TOKEN_FETCH = window.fetch.bind(window);
+  let cpTokenValue = null, cpTokenExpiry = 0, cpTokenPending = null;
+  async function fetchCpAzureToken(timeoutMs) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const response = await CP_TOKEN_FETCH(CP_TOKEN_URL, { signal: ctrl.signal, cache: 'no-store' });
+      if ([400, 401, 403, 404, 429].includes(response.status)) {
+        throw Object.assign(new Error('Token service HTTP ' + response.status), { fatal: true });
+      }
+      if (!response.ok) throw new Error('Token service HTTP ' + response.status);
+      const data = await response.json();
+      if (!data || typeof data.token !== 'string' || !data.token ||
+          typeof data.region !== 'string' || !data.region) {
+        throw Object.assign(new Error('Invalid token response'), { fatal: true });
+      }
+      return { token: data.token, region: data.region, isKey: false };
+    } finally {
+      clearTimeout(timer);
     }
-    return window.__cpAzureTokenRequest(url);
   }
+  async function cachedCpAzureToken() {
+    if (cpTokenValue && Date.now() < cpTokenExpiry) return { ...cpTokenValue };
+    if (cpTokenPending) return cpTokenPending.then(value => ({ ...value }));
+    cpTokenPending = (async () => {
+      let token;
+      try { token = await fetchCpAzureToken(5000); }
+      catch (error) {
+        if (error.fatal) throw error;
+        token = await fetchCpAzureToken(45000);
+      }
+      cpTokenValue = token;
+      cpTokenExpiry = Date.now() + CP_TOKEN_TTL_MS;
+      return token;
+    })().finally(() => { cpTokenPending = null; });
+    return cpTokenPending.then(value => ({ ...value }));
+  }
+  window.CPToken = { get: cachedCpAzureToken };
 
   async function getAzureToken() {
-    return sharedCpAzureToken(CP_TOKEN_URL);
+    return cachedCpAzureToken();
   }
 
   function makeSpeechTranslationConfig({ token, region, isKey }) {
