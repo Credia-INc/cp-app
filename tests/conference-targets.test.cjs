@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 
 function setup() {
   const from = html.indexOf('function confTargetSet(');
-  const to = html.indexOf('function speakConf(', from);
+  const to = html.indexOf('function escapeHtml(', from);
   assert.ok(from > 0 && to > from, 'conference target helper source exists');
   const ctx = {
     LANG_TRANS: {
