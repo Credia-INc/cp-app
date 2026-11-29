@@ -953,6 +953,8 @@ const LANG_TRANS = {
 let currentLangA = {flag:'🇺🇸',name:'English'};
 let currentLangB = {flag:'🇫🇷',name:'French'};
 let activeSpeaker = 'A';
+let twoWayAutoRunning = false;
+let twoWaySessionId = 0;
 let pickingFor = 'A';
 let isListening = false;
 let demoInterval = null;
@@ -1002,6 +1004,8 @@ function nextOnboard(){
 
 // ── Call screen ───────────────────────────────────────────────
 function showCall(){
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
   showScreen('call');
   updateCallUI();
   buildWaveform();
@@ -1017,12 +1021,19 @@ function updateTurnLabel(){
   lbl.textContent = `Speaker ${activeSpeaker} · ${lang.flag} ${lang.name} · Tap to speak`;
 }
 
-function switchToSpeaker(who){
+function switchToSpeaker(who, sessionId){
+  if(sessionId !== undefined && (!twoWayAutoRunning || sessionId !== twoWaySessionId)) return;
+  if(!document.getElementById('call')?.classList.contains('active') || remoteMode) return;
   activeSpeaker = who;
   updateTurnLabel();
-  document.getElementById('micBtn').classList.remove('listening');
-  document.getElementById('micLabel').textContent='Tap to speak';
-  animateWave(false);
+  if(twoWayAutoRunning){
+    if(who === 'B') startListeningB();
+    else startListening();
+  } else {
+    document.getElementById('micBtn').classList.remove('listening');
+    document.getElementById('micLabel').textContent='Tap to speak';
+    animateWave(false);
+  }
 }
 
 function updateCallUI(){
@@ -1037,6 +1048,10 @@ function updateCallUI(){
 }
 
 function swapLangs(){
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
+  if(isListening) stopListening();
+  if(isListeningB) stopListeningB();
   [currentLangA,currentLangB]=[currentLangB,currentLangA];
   updateCallUI();
   document.getElementById('origA').textContent='Languages swapped. Tap mic to speak.';
@@ -1304,16 +1319,24 @@ function toggleMic(){
     }
     return;
   }
-  if(activeSpeaker === 'B'){
-    if(isListeningB){ stopListeningB(); } else { startListeningB(); }
-  } else {
-    if(isListening){ stopListening(); } else { startListening(); }
+  if(isListening || isListeningB){
+    twoWayAutoRunning = false;
+    ++twoWaySessionId;
+    if(isListening) stopListening();
+    if(isListeningB) stopListeningB();
+    return;
   }
+  twoWayAutoRunning = true;
+  ++twoWaySessionId;
+  if(activeSpeaker === 'B') startListeningB();
+  else startListening();
 }
 
 async function startListening(){
+  const sessionId = twoWaySessionId;
   try{ await ensureMic(); }
-  catch(e){ showMicError(e.message); return; }
+  catch(e){ twoWayAutoRunning=false; showMicError(e.message); return; }
+  if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
   isListening=true;
   const btn=document.getElementById('micBtn');
   btn.classList.add('listening');
@@ -1355,7 +1378,7 @@ async function startListening(){
           typeText('transA', translated || '[Translation unavailable]');
           // Stop A's mic, play TTS for B, then switch turn to B
           stopListening();
-          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('B'));
+          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('B', sessionId));
         }
       };
 
@@ -1395,12 +1418,14 @@ function stopListening(){
 // ── Speaker B mic (Two-Way Call only) ────────────────────────
 function toggleMicB(){
   try{ getRCAudioCtx(); }catch(e){}
-  if(isListeningB){ stopListeningB(); } else { startListeningB(); }
+  toggleMic();
 }
 
 async function startListeningB(){
+  const sessionId = twoWaySessionId;
   try{ await ensureMic(); }
-  catch(e){ showMicError(e.message); return; }
+  catch(e){ twoWayAutoRunning=false; showMicError(e.message); return; }
+  if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
   if(isListening){ stopListening(); }
   isListeningB=true;
   document.getElementById('micBtn').classList.add('listening');
@@ -1434,7 +1459,7 @@ async function startListeningB(){
           typeText('transB', translated || '[Translation unavailable]');
           // Stop B's mic, play TTS for A, then switch turn back to A
           stopListeningB();
-          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('A'));
+          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('A', sessionId));
         }
       };
       azureRecognizerB.canceled = (s, e) => {
@@ -1543,6 +1568,9 @@ async function speakCallTTS(text, langCode, creds, onDone) {
 
 // ── Fin d'appel (local ou distance) ───────────────────────────
 function endCall(){
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
+  if(isListeningB) stopListeningB();
   if(remoteMode){
     try{ CPRemote.leave(); }catch(e){}
     remoteMode=false;
@@ -1561,6 +1589,8 @@ function endCall(){
 
 // ── Language Picker ───────────────────────────────────────────
 function openLangPicker(side){
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
   pickingFor=side;
   // In Two-Way Call, clicking a language panel also switches whose turn it is
   if(!remoteMode && document.getElementById('call')?.classList.contains('active')){
@@ -1596,6 +1626,10 @@ function renderLangList(langs){
 }
 
 function selectLang(flag,name){
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
+  if(isListening) stopListening();
+  if(isListeningB) stopListeningB();
   if(pickingFor==='A') currentLangA={flag,name};
   else currentLangB={flag,name};
   document.getElementById('langModal').classList.remove('open');
