@@ -73,3 +73,8 @@ test('roster reordering alone never restarts conference recognizer', () => {
   c.confCurrentTargets = Array.from(c.targets(['fr','ar','es','ht'], 'English'));
   assert.equal(c.changed(['es','ht','fr','ar']), false);
 });
+
+test('cancellation of a previous recognizer cannot stop the new conference session', () => {
+  assert.match(html, /const activeConfRecognizer = confRecognizer;/);
+  assert.match(html, /if\(confRecognizer === activeConfRecognizer\) stopConference\('▶ Resume session'\)/);
+});
