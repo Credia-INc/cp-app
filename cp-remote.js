@@ -40,6 +40,7 @@
   const state = {
     ws: null,
     room: null,
+    selfId: null,
     myName: 'Guest',
     myLang: 'en',
     mySpeechLang: 'en-US',
@@ -124,12 +125,15 @@
 
         if (m.type === 'joined') {
           state.room = m.room;
-          state.peers = m.participants.filter(p => p.name !== state.myName);
+          state.selfId = m.selfId || null;
+          state.peers = m.participants.filter(p =>
+            p.id ? p.id !== state.selfId : p.name !== state.myName);
           state.onEvent('joined', m);
           resolve(m);
         } else if (m.type === 'roster') {
           const prevLangs = new Set(state.peers.map(p => p.lang));
-          state.peers = m.participants.filter(p => p.name !== state.myName);
+          state.peers = m.participants.filter(p =>
+            p.id ? p.id !== state.selfId : p.name !== state.myName);
           state.onEvent('roster', m);
           // If a peer joined whose language isn't covered by the active recognizer,
           // restart STT so translations include their language (simultaneous for all)
@@ -150,13 +154,22 @@
         } else if (m.type === 'audio_chunk') {
           // Raw audio from the speaker for original voice playback
           state.onEvent('audio_chunk', m);
+        } else if (m.type === 'signal' || m.type === 'chat') {
+          // WebRTC SDP/ICE signaling and translated chat: sender identity
+          // is stamped by server and must be scoped to the same room.
+          state.onEvent(m.type, m);
         } else if (m.type === 'error') {
           state.onEvent('error', m);
           reject(new Error(m.error));
         }
       };
 
-      ws.onclose = () => state.onEvent('closed', {});
+      ws.onclose = () => {
+        state.room = null;
+        state.peers = [];
+        state.selfId = null;
+        state.onEvent('closed', {});
+      };
       ws.onerror = () => reject(new Error('Cannot connect to Loquivox conference server'));
     });
   }
