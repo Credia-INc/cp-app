@@ -78,3 +78,13 @@ for (const file of ['api/ht-tts.js', 'ht-tts.js']) {
     assert.doesNotMatch(JSON.stringify(r.output.body), /fr-CA|French|Azure/);
   });
 }
+
+test('both live audio engines avoid French substitution and use POST body for Creole', () => {
+  const remote = fs.readFileSync(path.join(__dirname, '..', 'cp-remote.js'), 'utf8');
+  const meet = fs.readFileSync(path.join(__dirname, '..', 'cp-meet.js'), 'utf8');
+  assert.doesNotMatch(remote, /ht:\s*'fr-CA-JeanNeural'/);
+  assert.match(remote, /if \(state\.myLang === 'ht'\) \{/);
+  assert.match(remote, /fetch\(HT_TTS_URL, \{\s*method: 'POST'/);
+  assert.match(meet, /fetch\(HT_TTS, \{\s*method: 'POST'/);
+  assert.doesNotMatch(meet, /\?text=/);
+});
