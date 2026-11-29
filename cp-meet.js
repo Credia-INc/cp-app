@@ -288,10 +288,10 @@
   }
 
   async function azureCreds() {
-    const base = (window.CP_SERVER || SERVER).replace(/\/+$/, '');
-    const r = await fetch(base + '/api/token');
-    if (!r.ok) throw new Error('token ' + r.status);
-    return r.json();                     // {token, region}
+    if (!window.CPToken || typeof window.CPToken.get !== 'function') {
+      throw new Error('Token manager unavailable');
+    }
+    return window.CPToken.get();           // {token, region, isKey:false}
   }
 
   /* ────────────────────────────────────────────────────────────────────
@@ -390,12 +390,16 @@
   // utilise ElevenLabs via un point d'accès dédié. On récupère le MP3 et on le
   // joue dans le même élément déverrouillé que le reste — la version d'origine
   // passait par AudioContext, qui souffre du même blocage iOS que le SDK.
-  const HT_TTS = 'https://cp-app-rho.vercel.app/api/ht-tts?text=';
+  const HT_TTS = 'https://cp-app-rho.vercel.app/api/ht-tts';
 
   function speakCreole(text) {
     ttsQueue = ttsQueue.then(async () => {
       try {
-        const r = await fetch(HT_TTS + encodeURIComponent(text));
+        const r = await fetch(HT_TTS, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }),
+        });
         if (!r.ok) { console.warn('[cp-meet] voix créole indisponible :', r.status); return; }
         await playBytes(await r.arrayBuffer());
       } catch (e) {
@@ -432,6 +436,7 @@
         resolve();
       }
     }));
+    return ttsQueue; // Resolve only when single iOS-safe playback has finished.
   }
 
   // Prononce la traduction reçue, dans la langue d'écoute de cet appareil
@@ -961,8 +966,14 @@
     // Le troisième paramètre n'est plus nécessaire : le moteur obtient son
     // propre jeton. Le créole est géré par speakText (voie ElevenLabs).
     if (typeof window.speakCallTTS === 'function' && !window.speakCallTTS.__cpm) {
-      const patched = function (text, langCode) {
-        try { speakText(text, shortCode(langCode)); } catch (e) { console.warn('[cp-meet]', e); }
+      const patched = function (text, langCode, _creds, onDone) {
+        let pending;
+        try { pending = speakText(text, shortCode(langCode)); }
+        catch (e) { console.warn('[cp-meet]', e); }
+        Promise.resolve(pending).then(
+          () => { if (typeof onDone === 'function') onDone(); },
+          () => { if (typeof onDone === 'function') onDone(); }
+        );
       };
       patched.__cpm = true;
       window.speakCallTTS = patched;
@@ -2333,41 +2344,6 @@
   }
 
   setInterval(function () { try { poserBarrePresident(); } catch (e) {} }, 2000);
-})();
-
-/* ═════════════════════════════════════════════════════════════════════
-   CACHE DU JETON AZURE — ne plus le redemander a chaque phrase
-   La synthese (speakText) demandait un jeton au serveur POUR CHAQUE phrase.
-   Sans cache, une conference active vidait la limite du serveur en quelques
-   minutes : la voix s'arretait, le texte continuait. Un jeton Azure vaut dix
-   minutes ; on le garde 8 min et on le reutilise. Les appels a /api/token
-   tombent de un-par-phrase a environ un toutes les 8 minutes, et la synthese
-   demarre plus vite (plus d'aller-retour serveur avant de parler).
-   On enveloppe fetch : seul /api/token en GET est mis en cache, tout le
-   reste passe inchange. */
-(function () {
-  'use strict';
-  if (window.fetch && window.fetch.__cpmTokCache) return;
-  var cache = null, cacheAt = 0, TTL = 8 * 60 * 1000;
-  var orig = window.fetch;
-  if (typeof orig !== 'function') return;
-  var enveloppe = function (url, opts) {
-    try {
-      var u = (typeof url === 'string') ? url : (url && url.url) || '';
-      var m = (opts && opts.method ? opts.method : (url && url.method) || 'GET').toUpperCase();
-      if (u.indexOf('/api/token') >= 0 && m === 'GET') {
-        if (cache && (Date.now() - cacheAt) < TTL) return Promise.resolve(cache.clone());
-        return orig.apply(this, arguments).then(function (r) {
-          if (r && r.ok) { try { cache = r.clone(); cacheAt = Date.now(); } catch (e) {} }
-          return r;
-        });
-      }
-    } catch (e) {}
-    return orig.apply(this, arguments);
-  };
-  enveloppe.__cpmTokCache = true;
-  enveloppe.__orig = orig;
-  window.fetch = enveloppe;
 })();
 
 /* ═════════════════════════════════════════════════════════════════════
