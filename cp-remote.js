@@ -392,6 +392,7 @@
     sendRaw:         (obj) => state.ws?.send(JSON.stringify(obj)),
     get room()       { return state.room; },
     get peers()      { return state.peers; },
+    get selfId()     { return state.selfId; },
   };
 
   function mapOpts(o = {}) {
