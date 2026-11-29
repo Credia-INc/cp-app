@@ -13,6 +13,7 @@ const express = require('express');
 const { WebSocketServer, WebSocket } = require('ws');
 const http    = require('http');
 const https   = require('https');
+const { randomInt, randomUUID } = require('crypto');
 
 const app    = express();
 const server = http.createServer(app);
@@ -67,34 +68,31 @@ app.use((req, res, next) => {
 });
 
 // ── Security guard for /api/token ────────────────────────────────────
-// Layer 1: Origin/Referer must be from an allowed caller
-// Layer 2: X-CP-App-Key must match env var
-// Layer 3: Rate limit per IP
+// A browser-supplied Origin/Referer is NOT authentication. Only trusted
+// server-to-server callers (e.g. Vercel proxy) may supply X-CP-App-Key.
+// CORS restrictions remain defense-in-depth, never an access credential.
 function guardToken(req, res, next) {
-  // Layer 1 — Origin or Referer check
-  // Note: server-to-server calls (Vercel → Render) may not send Origin,
-  // so we also accept requests that have the correct app key (Layer 2).
-  const origin  = req.headers.origin  || '';
-  const referer = req.headers.referer || '';
-  const originOk = ALLOWED_ORIGINS.some(o => origin.startsWith(o) || referer.startsWith(o));
-
-  // Layer 2 — secret app key
-  const keyOk = !CP_APP_KEY || req.headers['x-cp-app-key'] === CP_APP_KEY;
-
-  // Require at least one of: known origin OR correct key
-  // (In production both should be true for browser→Vercel→Render path)
-  if (!originOk && !keyOk) {
+  if (!CP_APP_KEY) {
+    return res.status(503).json({ error: 'Token service not configured' });
+  }
+  const provided = req.headers['x-cp-app-key'];
+  if (typeof provided !== 'string' || provided !== CP_APP_KEY) {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
-  // Layer 3 — rate limit
-  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim()
-           || req.socket.remoteAddress
-           || 'unknown';
+  // If supplied, Origin must match one of the exact known origins; do not
+  // accept lookalike hosts such as "loquivox.app.attacker.example".
+  const origin = req.headers.origin;
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+
+  // X-Forwarded-For is only trustworthy behind a configured reverse proxy.
+  // Use the socket peer until a trusted-proxy policy is explicitly set up.
+  const ip = req.socket.remoteAddress || 'unknown';
   if (!checkRateLimit(ip)) {
     return res.status(429).json({ error: 'Rate limit exceeded. Try again in a moment.' });
   }
-
   next();
 }
 
@@ -147,7 +145,7 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function makeRoomCode() {
   let code = '';
   for (let i = 0; i < 4; i++) {
-    code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+    code += CODE_CHARS[randomInt(CODE_CHARS.length)];
   }
   return rooms.has(code) ? makeRoomCode() : code;
 }
@@ -164,23 +162,47 @@ function broadcast(room, msg, exclude) {
 function rosterPayload(room) {
   return {
     type:         'roster',
-    participants: [...room].map(ws => ({ name: ws.name, lang: ws.lang })),
+    participants: [...room].map(ws => ({ id: ws.id, name: ws.name, lang: ws.lang, hand: !!ws.hand, voice: !!ws.voice, video: !!ws.video })),
   };
 }
 
-const wss = new WebSocketServer({ server, path: '/ws' });
+// A connection must belong to at most one room, even if it reuses its socket.
+function leaveRoom(ws) {
+  const previous = ws.currentRoom;
+  ws.currentRoom = null;
+  if (!previous) return;
+  const room = rooms.get(previous);
+  if (!room) return;
+  room.delete(ws);
+  if (room.size === 0) rooms.delete(previous);
+  else broadcast(room, rosterPayload(room), null);
+}
+
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 * 1024 });
 
 wss.on('connection', (ws) => {
+  ws.id          = randomUUID();
+  ws.hand        = false;
+  ws.voice       = false;
+  ws.video       = false;
+  ws.signalWindowStart = Date.now();
+  ws.signalCount = 0;
   ws.name        = 'Guest';
   ws.lang        = 'en';
   ws.currentRoom = null;
+  // Rate-limit room lookup attempts per connection. This is only a first
+  // defense; distributed attempts across sockets need gateway/IP throttling.
+  ws.joinWindowStart = Date.now();
+  ws.joinAttempts = 0;
 
   ws.on('message', (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return;
 
     switch (m.type) {
       case 'create': {
+        leaveRoom(ws);
         const code = makeRoomCode();
         ws.name        = m.name || 'Guest';
         ws.lang        = m.lang || 'en';
@@ -190,24 +212,39 @@ wss.on('connection', (ws) => {
         ws.send(JSON.stringify({
           type:         'joined',
           room:         code,
-          participants: [{ name: ws.name, lang: ws.lang }],
+          selfId:       ws.id,
+          participants: [{ id: ws.id, name: ws.name, lang: ws.lang, hand: false, voice: false, video: false }],
         }));
         break;
       }
 
       case 'join': {
-        const code = (m.room || '').toUpperCase().trim();
+        const now = Date.now();
+        if (now - ws.joinWindowStart >= 60_000) {
+          ws.joinWindowStart = now;
+          ws.joinAttempts = 0;
+        }
+        if (++ws.joinAttempts > 8) {
+          ws.send(JSON.stringify({ type: 'error', error: 'Too many join attempts' }));
+          return;
+        }
+        const code = typeof m.room === 'string' ? m.room.toUpperCase().trim() : '';
+        if (!/^[A-Z2-9]{4}$/.test(code)) {
+          ws.send(JSON.stringify({ type: 'error', error: 'Room not found' }));
+          return;
+        }
         const room = rooms.get(code);
         if (!room) {
           ws.send(JSON.stringify({ type: 'error', error: 'Room not found' }));
           return;
         }
+        leaveRoom(ws);
         ws.name        = m.name || 'Guest';
         ws.lang        = m.lang || 'en';
         ws.currentRoom = code;
         room.add(ws);
-        const participants = [...room].map(w => ({ name: w.name, lang: w.lang }));
-        ws.send(JSON.stringify({ type: 'joined', room: code, participants }));
+        const participants = rosterPayload(room).participants;
+        ws.send(JSON.stringify({ type: 'joined', room: code, selfId: ws.id, participants }));
         broadcast(room, rosterPayload(room), ws);   // tell existing members
         break;
       }
@@ -215,15 +252,65 @@ wss.on('connection', (ws) => {
       case 'lang': {
         ws.lang = m.lang || ws.lang;
         const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
-        if (room) broadcast(room, rosterPayload(room), null);
+        if (room && room.has(ws)) broadcast(room, rosterPayload(room), null);
+        break;
+      }
+
+      case 'state': {
+        const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
+        if (!room || !room.has(ws)) return;
+        if (typeof m.hand === 'boolean') ws.hand = m.hand;
+        if (typeof m.voice === 'boolean') ws.voice = m.voice;
+        if (typeof m.video === 'boolean') ws.video = m.video;
+        broadcast(room, rosterPayload(room), null);
+        break;
+      }
+
+      case 'signal': {
+        const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
+        if (!room || !room.has(ws) || typeof m.to !== 'string') return;
+        if (!['offer','answer','ice','bye','meet'].includes(m.kind)) return;
+        const now = Date.now();
+        if (now - ws.signalWindowStart >= 60_000) {
+          ws.signalWindowStart = now;
+          ws.signalCount = 0;
+        }
+        if (++ws.signalCount > 120) return;
+        // A recipient must belong to this same room. Never trust 'from' from
+        // the client: bind sender identity to its authenticated socket ID.
+        const recipient = [...room].find(p => p.id === m.to);
+        if (recipient && recipient !== ws && recipient.readyState === WebSocket.OPEN) {
+          recipient.send(JSON.stringify({
+            type: 'signal', from: ws.id, kind: m.kind,
+            payload: m.payload || null
+          }));
+        }
+        break;
+      }
+
+      case 'chat': {
+        const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
+        if (!room || !room.has(ws) || typeof m.text !== 'string' || m.text.length > 4000) return;
+        broadcast(room, {
+          type: 'chat', fromId: ws.id, name: ws.name, srcLang: ws.lang,
+          text: m.text, translations: m.translations && typeof m.translations === 'object'
+            && !Array.isArray(m.translations) ? m.translations : {}
+        }, ws);
+        break;
+      }
+
+      case 'audio_chunk': {
+        const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
+        if (!room || !room.has(ws) || typeof m.data !== 'string') return;
+        // Override untrusted 'from' with stable server-assigned participant ID.
+        broadcast(room, { ...m, from: ws.id, fromId: ws.id }, ws);
         break;
       }
 
       case 'utterance':
-      case 'partial_utterance':
-      case 'audio_chunk': {
+      case 'partial_utterance': {
         const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
-        if (room) broadcast(room, m, ws);   // relay to everyone else in the room
+        if (room && room.has(ws)) broadcast(room, m, ws);   // members only
         break;
       }
 
@@ -232,17 +319,7 @@ wss.on('connection', (ws) => {
     }
   });
 
-  ws.on('close', () => {
-    if (!ws.currentRoom) return;
-    const room = rooms.get(ws.currentRoom);
-    if (!room) return;
-    room.delete(ws);
-    if (room.size === 0) {
-      rooms.delete(ws.currentRoom);
-    } else {
-      broadcast(room, rosterPayload(room), null);
-    }
-  });
+  ws.on('close', () => leaveRoom(ws));
 
   ws.on('error', (err) => console.warn('[ws error]', err.message));
 });
