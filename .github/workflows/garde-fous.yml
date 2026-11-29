@@ -40,6 +40,9 @@ jobs:
             if [ -f "$f" ]; then node --check "$f" && echo "OK  $f"; fi
           done
 
+      - name: Régression — cache des jetons Azure
+        run: node --test tests/token-cache.test.cjs
+
       # ══ BLOQUANT ═════════════════════════════════════════════════════
       # cp-meet.js porte le canal de sortie audio unique, le collecteur de
       # synthèse, l'historique réel et le remplacement des fausses
