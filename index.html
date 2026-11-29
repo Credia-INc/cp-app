@@ -730,6 +730,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
   </div>
   <div id="confHint" style="text-align:center;font-size:12.5px;color:var(--muted,#8b93a7);margin-bottom:8px;">🎙 You speak <b id="confSrcLang">English</b> — the room reads you live in every language</div>
     <button class="btn btn-primary" id="confBtn" onclick="toggleConference()">▶ Start live session</button>
+    <button class="btn btn-outline" id="confOriginalVoiceBtn" type="button" aria-pressed="false"
+      onclick="toggleConfOriginalVoice()" style="margin-top:10px;">🎤 Share my original voice (opt-in)</button>
   </div>
 
   <div class="bottom-nav">
@@ -1704,7 +1706,7 @@ function setConfSpeaker(name, flag){
   if(el) el.textContent = name;
   highlightConfSpeaker(name);
   if(confActive){
-    stopConference('⏳ Switching speaker…');
+    stopConference('⏳ Switching speaker…', true);
     setTimeout(()=>startConference(), 700);
   }
 }
@@ -1721,6 +1723,50 @@ function speakConf(text, code){
 }
 let confRecognizer = null;
 let confActive = false;
+let confOriginalVoice = false;
+let confOriginalVoiceAttempt = 0;
+
+function syncConfOriginalVoiceButtons(){
+  for(const id of ['confOriginalVoiceBtn','attOriginalVoiceBtn']){
+    const b = document.getElementById(id);
+    if(!b) continue;
+    b.textContent = confOriginalVoice ? '⏹ Stop sharing my original voice' : '🎤 Share my original voice (opt-in)';
+    b.setAttribute('aria-pressed', confOriginalVoice ? 'true' : 'false');
+  }
+}
+function stopConfOriginalVoice(){
+  ++confOriginalVoiceAttempt;
+  confOriginalVoice = false;
+  try { CPRemote.stopAudioStream(); } catch(_) {}
+  syncConfOriginalVoiceButtons();
+}
+async function toggleConfOriginalVoice(){
+  if(confOriginalVoice){ stopConfOriginalVoice(); return; }
+  // Permission is only requested after a genuine button click.
+  if(!CPRemote || !CPRemote.room){
+    alert('Join a conference room or create its invitation QR before sharing your microphone.');
+    return;
+  }
+  const attempt = ++confOriginalVoiceAttempt;
+  try{
+    const started = await CPRemote.startAudioStream();
+    if(attempt !== confOriginalVoiceAttempt || !CPRemote.room){
+      try { CPRemote.stopAudioStream(); } catch(_) {}
+      return;
+    }
+    if(started !== true){
+      alert('Original voice could not start. Check microphone permission and WebRTC connectivity.');
+      syncConfOriginalVoiceButtons();
+      return;
+    }
+    confOriginalVoice = true;
+    syncConfOriginalVoiceButtons();
+  }catch(_){
+    confOriginalVoice = false;
+    syncConfOriginalVoiceButtons();
+    alert('Original voice unavailable. Check microphone permissions.');
+  }
+}
 let confCurrentTargets = []; // tracks the effective recognition targets
 // Numeric, session-local performance diagnostics only: no audio or transcripts.
 const CONF_SEGMENTATION_SILENCE_MS = 650;
@@ -1837,7 +1883,8 @@ async function startConference(options = {}){
   }
 }
 
-function stopConference(label){
+function stopConference(label, keepOriginalVoice = false){
+  if(!keepOriginalVoice) stopConfOriginalVoice();
   confActive = false;
   confCurrentTargets = [];
   const btn = document.getElementById('confBtn');
@@ -2263,6 +2310,7 @@ async function showAttendeeView(name){
 }
 
 function leaveAttendeeView(){
+  stopConfOriginalVoice();
   confAttendeeActive = false;
   try { CPRemote.leave(); } catch(e){}
   document.getElementById('confAttendeeView').style.display = 'none';
@@ -2293,7 +2341,7 @@ CPRemote.on((type, data) => {
     const attendees = (data.participants || []);
     if(confTargetsChanged(attendees.map(p => p.lang))) {
       // Retain the real conference transcript across unavoidable Azure restarts.
-      stopConference('⏳ Updating languages…');
+      stopConference('⏳ Updating languages…', true);
       setTimeout(() => startConference({preserveTranscript:true}), 700);
     }
     return;
@@ -3137,6 +3185,8 @@ function stopAmbient() {
     <div id="attFinalText" style="font-size:17px;color:#e8edf5;margin-top:8px;line-height:1.6;"></div>
   </div>
   <div style="font-size:12px;color:#64748b;text-align:center;margin-bottom:20px;" id="attLangLabel"></div>
+  <button id="attOriginalVoiceBtn" type="button" aria-pressed="false" onclick="toggleConfOriginalVoice()"
+    style="background:#1d2e40;border:1px solid #4f8ef7;color:#e8edf5;border-radius:20px;padding:10px 20px;margin-bottom:12px;cursor:pointer;">🎤 Share my original voice (opt-in)</button>
   <button onclick="leaveAttendeeView()" style="background:rgba(239,68,68,0.15);border:1px solid #ef4444;color:#ef4444;border-radius:20px;padding:10px 28px;font-size:14px;font-weight:600;cursor:pointer;">Leave</button>
 </div>
 
