@@ -43,6 +43,9 @@ jobs:
       - name: Vérification de sécurité — jetons Azure
         run: node --test tests/token-guard.test.cjs
 
+      - name: Conference — cibles stables et transcription préservée
+        run: node --test tests/conference-targets.test.cjs
+
       # ══ BLOQUANT ═════════════════════════════════════════════════════
       # cp-meet.js porte le canal de sortie audio unique, le collecteur de
       # synthèse, l'historique réel et le remplacement des fausses
