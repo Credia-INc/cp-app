@@ -147,15 +147,22 @@
 
   // ── STT + translation → broadcast to room ───────────────────────
   async function startSpeaking() {
+    // Until a verified Creole STT/translation provider is integrated, do not
+    // pretend that a French locale recognizes Kreyol.
+    if (state.myLang === 'ht' || state.mySpeechLang === 'fr-HT') {
+      const error = new Error('Haitian Creole microphone recognition is not yet available.');
+      state.onEvent('error', { error: error.message });
+      throw error;
+    }
     const creds = await getAzureToken();
     const cfg = makeSpeechTranslationConfig(creds);
     cfg.speechRecognitionLanguage = state.mySpeechLang;
 
-    const targets = [...new Set(state.peers.map(p => p.lang))].filter(l => l && l !== state.myLang);
+    const targets = [...new Set(state.peers.map(p => p.lang))].filter(l => l && l !== 'ht' && l !== state.myLang);
     if (targets.length === 0) {
       // No peers known yet — pre-target common languages so audio works
       // as soon as someone joins (roster restart will refine this)
-      ['en', 'fr', 'es', 'pt', 'ht', 'de']
+      ['en', 'fr', 'es', 'pt', 'de', 'ru']
         .filter(l => l !== state.myLang)
         .slice(0, 5)
         .forEach(l => targets.push(l));
