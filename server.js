@@ -299,9 +299,16 @@ wss.on('connection', (ws) => {
         break;
       }
 
-      case 'utterance':
-      case 'partial_utterance':
       case 'audio_chunk': {
+        const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
+        if (!room || !room.has(ws) || typeof m.data !== 'string') return;
+        // Override untrusted 'from' with stable server-assigned participant ID.
+        broadcast(room, { ...m, from: ws.id, fromId: ws.id }, ws);
+        break;
+      }
+
+      case 'utterance':
+      case 'partial_utterance': {
         const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
         if (room && room.has(ws)) broadcast(room, m, ws);   // members only
         break;
