@@ -184,6 +184,10 @@ wss.on('connection', (ws) => {
   ws.name        = 'Guest';
   ws.lang        = 'en';
   ws.currentRoom = null;
+  // Rate-limit room lookup attempts per connection. This is only a first
+  // defense; distributed attempts across sockets need gateway/IP throttling.
+  ws.joinWindowStart = Date.now();
+  ws.joinAttempts = 0;
 
   ws.on('message', (raw) => {
     let m;
@@ -208,6 +212,15 @@ wss.on('connection', (ws) => {
       }
 
       case 'join': {
+        const now = Date.now();
+        if (now - ws.joinWindowStart >= 60_000) {
+          ws.joinWindowStart = now;
+          ws.joinAttempts = 0;
+        }
+        if (++ws.joinAttempts > 8) {
+          ws.send(JSON.stringify({ type: 'error', error: 'Too many join attempts' }));
+          return;
+        }
         const code = typeof m.room === 'string' ? m.room.toUpperCase().trim() : '';
         if (!/^[A-Z2-9]{4}$/.test(code)) {
           ws.send(JSON.stringify({ type: 'error', error: 'Room not found' }));
