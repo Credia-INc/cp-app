@@ -912,8 +912,38 @@ fetch(CP_REMOTE_SERVER + '/health').catch(() => {});
 setInterval(() => fetch(CP_REMOTE_SERVER + '/health').catch(() => {}), 4 * 60 * 1000);
 
 
+let _cpTokenCache = { token: null, region: null, exp: 0 };
+
 async function getCpToken(){
-  return window.CPToken.get();
+  const now = Date.now();
+  if (_cpTokenCache.token && now < _cpTokenCache.exp) {
+    return { token: _cpTokenCache.token, region: _cpTokenCache.region, isKey: false };
+  }
+  // Fast path — serveur déjà réveillé
+  try {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 5000);
+    const r = await fetch(CP_TOKEN_URL, { signal: ctrl.signal });
+    clearTimeout(tid);
+    if (r.ok) {
+      const j = await r.json();
+      _cpTokenCache = { token: j.token, region: j.region, exp: Date.now() + 8 * 60 * 1000 };
+      return { ...j, isKey: false };
+    }
+  } catch (_) {}
+  // Serveur peut-être en réveil — nouvelle tentative, fenêtre 45 s
+  try {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 45000);
+    const r = await fetch(CP_TOKEN_URL, { signal: ctrl.signal });
+    clearTimeout(tid);
+    if (r.ok) {
+      const j = await r.json();
+      _cpTokenCache = { token: j.token, region: j.region, exp: Date.now() + 8 * 60 * 1000 };
+      return { ...j, isKey: false };
+    }
+  } catch (_) {}
+  throw new Error('Translation service unavailable. Please try again in a moment.');
 }
 
 // Speech recognition language codes
