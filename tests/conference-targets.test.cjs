@@ -116,3 +116,11 @@ test('conference latency diagnostics retain only numeric timings', () => {
   assert.doesNotMatch(snippet, /transcript|speakerName|rawAudio|utteranceText/i);
   assert.match(html, /if\(confRecognizer !== activeConfRecognizer\) return/);
 });
+
+test('remote calls do not display untranslated language or inject HTML', () => {
+  assert.match(html,/document\.getElementById\('origA'\)\.textContent = data\.text \|\| ''/);
+  assert.match(html,/data\.translations\?\.\[myLang\]/);
+  assert.match(html,/Translation unavailable for ' \+ currentLangA\.name/);
+  assert.match(html,/document\.getElementById\('origB'\)\.textContent = txt/);
+  assert.doesNotMatch(html,/document\.getElementById\('origB'\)\.innerHTML = txt/);
+});
