@@ -188,6 +188,7 @@ wss.on('connection', (ws) => {
   ws.on('message', (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return;
 
     switch (m.type) {
       case 'create': {
@@ -207,7 +208,11 @@ wss.on('connection', (ws) => {
       }
 
       case 'join': {
-        const code = (m.room || '').toUpperCase().trim();
+        const code = typeof m.room === 'string' ? m.room.toUpperCase().trim() : '';
+        if (!/^[A-Z2-9]{4}$/.test(code)) {
+          ws.send(JSON.stringify({ type: 'error', error: 'Room not found' }));
+          return;
+        }
         const room = rooms.get(code);
         if (!room) {
           ws.send(JSON.stringify({ type: 'error', error: 'Room not found' }));
