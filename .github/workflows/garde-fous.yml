@@ -58,6 +58,9 @@ jobs:
       - name: Conférence — stabilité et latence
         run: node --test tests/conference-targets.test.cjs
 
+      - name: Conférence — vraie voix avec consentement
+        run: node --test tests/conference-original-voice.test.cjs
+
       # ══ BLOQUANT ═════════════════════════════════════════════════════
       # cp-meet.js porte le canal de sortie audio unique, le collecteur de
       # synthèse, l'historique réel et le remplacement des fausses
