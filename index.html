@@ -1332,10 +1332,26 @@ function toggleMic(){
   else startListening();
 }
 
+function failTwoWayRecognition(error, sessionId){
+  if(sessionId !== twoWaySessionId || !twoWayAutoRunning) return;
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
+  if(isListening) stopListening();
+  if(isListeningB) stopListeningB();
+  showMicError(error && error.message ? error.message : String(error || 'Speech recognition unavailable'));
+}
+
+function checkTwoWayLanguages(sessionId){
+  if(currentLangA.name !== 'Haitian Creole' && currentLangB.name !== 'Haitian Creole') return true;
+  failTwoWayRecognition(new Error('Haitian Creole speech/translation is not yet available. French must not be substituted. Please use a validated language pair.'), sessionId);
+  return false;
+}
+
 async function startListening(){
   const sessionId = twoWaySessionId;
+  if(!checkTwoWayLanguages(sessionId)) return;
   try{ await ensureMic(); }
-  catch(e){ twoWayAutoRunning=false; showMicError(e.message); return; }
+  catch(e){ failTwoWayRecognition(e,sessionId); return; }
   if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
   isListening=true;
   const btn=document.getElementById('micBtn');
@@ -1355,13 +1371,13 @@ async function startListening(){
         : SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
       speechConfig.speechRecognitionLanguage = LANG_SPEECH[currentLangA.name] || 'en-US';
       const targetLang = LANG_TRANS[currentLangB.name] || 'fr';
-      // Azure Speech SDK doesn't support 'ht' (Haitian Creole) as a translation target
-      // Use French as the Azure target, then route TTS through ElevenLabs
-      const azureTargetLang = targetLang === 'ht' ? 'fr' : targetLang;
+      // Creole pairs are rejected by checkTwoWayLanguages; never fake French.
+      const azureTargetLang = targetLang;
       speechConfig.addTargetLanguage(azureTargetLang);
 
       const audioConfig = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
       azureRecognizer = new SpeechSDK.TranslationRecognizer(speechConfig, audioConfig);
+      const activeRecognizer = azureRecognizer;
 
       // Show interim results as user speaks
       azureRecognizer.recognizing = (s, e) => {
@@ -1372,7 +1388,7 @@ async function startListening(){
 
       // Final result with translation + TTS playback — keep listening after each phrase
       azureRecognizer.recognized = (s, e) => {
-        if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListening) return;
+        if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListening || azureRecognizer !== activeRecognizer) return;
         if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech){
           const original = e.result.text;
           const translated = e.result.translations.get(azureTargetLang);
@@ -1387,29 +1403,30 @@ async function startListening(){
       azureRecognizer.canceled = (s, e) => {
         // Only act on actual errors, not normal end-of-speech pauses
         if(e.reason === SpeechSDK.CancellationReason.Error){
-          runDemoTranslation(); // keep mic on
+          failTwoWayRecognition(new Error('Azure speech recognition failed'), sessionId);
         }
       };
 
       azureRecognizer.startContinuousRecognitionAsync(
         ()=>{}, // success
-        ()=>{ runDemoTranslation(); } // error → demo, keep mic on
+        (error)=>{ failTwoWayRecognition(error, sessionId); }
       );
 
     } catch(err){
-      runDemoTranslation(); // keep mic on even if Azure fails
+      failTwoWayRecognition(err, sessionId);
     }
   } else {
-    // Fallback demo mode
-    runDemoTranslation();
+    failTwoWayRecognition(new Error('Speech engine unavailable. Please reconnect and reload.'), sessionId);
   }
 }
 
 function stopListening(){
   isListening=false;
   if(azureRecognizer){
-    try{ azureRecognizer.stopContinuousRecognitionAsync(()=>{ azureRecognizer.close(); azureRecognizer=null; }); }
-    catch(e){ azureRecognizer=null; }
+    const old = azureRecognizer;
+    azureRecognizer = null;
+    try{ old.stopContinuousRecognitionAsync(()=>{ old.close(); }); }
+    catch(e){ try{ old.close(); }catch(_){} }
   }
   if(recognition){try{recognition.stop();}catch(e){}}
   document.getElementById('micBtn').classList.remove('listening');
@@ -1425,8 +1442,9 @@ function toggleMicB(){
 
 async function startListeningB(){
   const sessionId = twoWaySessionId;
+  if(!checkTwoWayLanguages(sessionId)) return;
   try{ await ensureMic(); }
-  catch(e){ twoWayAutoRunning=false; showMicError(e.message); return; }
+  catch(e){ failTwoWayRecognition(e,sessionId); return; }
   if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
   if(isListening){ stopListening(); }
   isListeningB=true;
@@ -1445,17 +1463,18 @@ async function startListeningB(){
         : SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
       speechConfig.speechRecognitionLanguage = LANG_SPEECH[currentLangB.name] || 'fr-FR';
       const targetLang = LANG_TRANS[currentLangA.name] || 'en';
-      const azureTargetLang = targetLang === 'ht' ? 'fr' : targetLang;
+      const azureTargetLang = targetLang;
       speechConfig.addTargetLanguage(azureTargetLang);
 
       const audioConfig = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
       azureRecognizerB = new SpeechSDK.TranslationRecognizer(speechConfig, audioConfig);
+      const activeRecognizerB = azureRecognizerB;
 
       azureRecognizerB.recognizing = (s, e) => {
         if(e.result.text) document.getElementById('origB').innerHTML = e.result.text + '<span class="cursor-blink"></span>';
       };
       azureRecognizerB.recognized = (s, e) => {
-        if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListeningB) return;
+        if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListeningB || azureRecognizerB !== activeRecognizerB) return;
         if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech){
           const original = e.result.text;
           const translated = e.result.translations.get(azureTargetLang);
@@ -1467,18 +1486,21 @@ async function startListeningB(){
         }
       };
       azureRecognizerB.canceled = (s, e) => {
-        if(e.reason === SpeechSDK.CancellationReason.Error) stopListeningB();
+        if(e.reason === SpeechSDK.CancellationReason.Error && azureRecognizerB === activeRecognizerB)
+          failTwoWayRecognition(new Error('Azure speech recognition failed'), sessionId);
       };
-      azureRecognizerB.startContinuousRecognitionAsync(()=>{}, ()=>{ stopListeningB(); });
-    } catch(err){ stopListeningB(); }
-  } else { stopListeningB(); }
+      azureRecognizerB.startContinuousRecognitionAsync(()=>{}, (err)=>{ failTwoWayRecognition(err,sessionId); });
+    } catch(err){ failTwoWayRecognition(err,sessionId); }
+  } else { failTwoWayRecognition(new Error('Speech engine unavailable'),sessionId); }
 }
 
 function stopListeningB(){
   isListeningB=false;
   if(azureRecognizerB){
-    try{ azureRecognizerB.stopContinuousRecognitionAsync(()=>{ azureRecognizerB.close(); azureRecognizerB=null; }); }
-    catch(e){ azureRecognizerB=null; }
+    const old = azureRecognizerB;
+    azureRecognizerB = null;
+    try{ old.stopContinuousRecognitionAsync(()=>{ old.close(); }); }
+    catch(e){ try{ old.close(); }catch(_){} }
   }
   document.getElementById('micBtn').classList.remove('listening');
   document.getElementById('micLabel').textContent='Tap to speak';
