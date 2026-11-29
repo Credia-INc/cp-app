@@ -62,3 +62,11 @@ test('stale results and recognizer stop callbacks cannot affect new sessions', (
   assert.match(source,/stopContinuousRecognitionAsync\(\(\) => old\.close\(\)\)/);
   assert.match(source,/if\(!state\.speakingRequested \|\| session !== state\.speechSession\) return/);
 });
+
+test('unavailable Azure token and recognizer startup errors surface visibly', () => {
+  assert.match(source,/try \{ creds = await getAzureToken\(\); \}/);
+  assert.match(source,/state\.speakingRequested = false;\s*state\.onEvent\('error'/);
+  assert.match(source,/rec\.canceled = \(_sender, event\) =>/);
+  assert.match(source,/rec\.startContinuousRecognitionAsync\(\s*\(\) => \{\},\s*error =>/);
+  assert.match(source,/state\.onEvent\('error', \{ error: String\(error \|\| 'Speech recognition could not start'\) \}\)/);
+});
