@@ -49,6 +49,21 @@ jobs:
       - name: Régression — isolation des salles WebSocket
         run: node --test tests/ws-room-isolation.test.cjs
 
+      - name: Two-Way — passage automatique
+        run: node --test tests/twoway-handoff.test.cjs
+
+      - name: Voix créole — aucune substitution française
+        run: node --test tests/creole-tts.test.cjs
+
+      - name: Conférence — stabilité et latence
+        run: node --test tests/conference-targets.test.cjs
+
+      - name: Conférence — vraie voix avec consentement
+        run: node --test tests/conference-original-voice.test.cjs
+
+      - name: Remote — cibles multilingues stables
+        run: node --test tests/remote-targets.test.cjs
+
       # ══ BLOQUANT ═════════════════════════════════════════════════════
       # cp-meet.js porte le canal de sortie audio unique, le collecteur de
       # synthèse, l'historique réel et le remplacement des fausses

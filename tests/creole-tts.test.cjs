@@ -1,0 +1,99 @@
+'use strict';
+// Run: node --test tests/creole-tts.test.cjs
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+
+async function request(file, { env = {}, text = 'Bonjou, kijan ou ye?', status = 200 } = {}) {
+  const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  let called = 0;
+  let external = null;
+  const ctx = {
+    process: { env },
+    AbortController, setTimeout, clearTimeout, Buffer,
+    fetch: async (url, options) => {
+      called++;
+      external = { url, options };
+      return {
+        ok: status >= 200 && status < 300, status,
+        headers: { get: () => status === 200 ? 'audio/mpeg' : 'application/json' },
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      };
+    }
+  };
+  vm.runInNewContext(source.replace('export default async function handler', 'async function handler') + '\nthis.handler=handler;', ctx, { filename: file });
+  const headers = {};
+  const output = { status: 200, body: null };
+  const res = {
+    setHeader(k, v) { headers[k.toLowerCase()] = v; return this; },
+    status(v) { output.status = v; return this; },
+    json(value) { output.body = value; return this; },
+    send(value) { output.body = value; return this; },
+    end() { return this; }
+  };
+  const req = { method: 'GET', headers: { origin: 'https://loquivox.app' }, query: { text } };
+  await ctx.handler(req, res);
+  return { called, external, headers, output };
+}
+
+for (const file of ['api/ht-tts.js', 'ht-tts.js']) {
+  test(file + ': unavailable by default, no Azure or paid provider call', async () => {
+    const r = await request(file);
+    assert.equal(r.output.status, 503);
+    assert.equal(r.called, 0);
+    assert.match(r.output.body.error, /not configured/);
+  });
+
+  test(file + ': valid explicit opt-in routes only to a configured voice', async () => {
+    const r = await request(file, { env: {
+      HT_TTS_ENABLED: 'true',
+      ELEVENLABS_API_KEY: 'test-key-only',
+      ELEVENLABS_HT_VOICE_ID: 'TESTVOICEIDENTIFIER123',
+    } });
+    assert.equal(r.output.status, 200);
+    assert.equal(r.called, 1);
+    assert.match(r.external.url, /^https:\/\/api\.elevenlabs\.io\/v1\/text-to-speech\/TESTVOICEIDENTIFIER123$/);
+    assert.equal(r.external.options.method, 'POST');
+    assert.equal(r.external.options.headers['xi-api-key'], 'test-key-only');
+    assert.ok(!r.external.url.includes('azure'));
+    assert.equal(r.headers['content-type'], 'audio/mpeg');
+  });
+
+  test(file + ': rejects oversized input without service call', async () => {
+    const r = await request(file, { env: {
+      HT_TTS_ENABLED: 'true', ELEVENLABS_API_KEY: 'demo', ELEVENLABS_HT_VOICE_ID: 'TESTVOICEIDENTIFIER123'
+    }, text: 'a'.repeat(1201) });
+    assert.equal(r.output.status, 400);
+    assert.equal(r.called, 0);
+  });
+
+  test(file + ': provider failure does not fall back to French voice', async () => {
+    const r = await request(file, { env: {
+      HT_TTS_ENABLED: 'true', ELEVENLABS_API_KEY: 'demo', ELEVENLABS_HT_VOICE_ID: 'TESTVOICEIDENTIFIER123'
+    }, status: 500 });
+    assert.equal(r.output.status, 502);
+    assert.equal(r.called, 1);
+    assert.doesNotMatch(JSON.stringify(r.output.body), /fr-CA|French|Azure/);
+  });
+}
+
+test('both live audio engines avoid French substitution and use POST body for Creole', () => {
+  const remote = fs.readFileSync(path.join(__dirname, '..', 'cp-remote.js'), 'utf8');
+  const meet = fs.readFileSync(path.join(__dirname, '..', 'cp-meet.js'), 'utf8');
+  assert.doesNotMatch(remote, /ht:\s*'fr-CA-JeanNeural'/);
+  assert.match(remote, /if \(state\.myLang === 'ht'\) \{/);
+  assert.match(remote, /fetch\(HT_TTS_URL, \{\s*method: 'POST'/);
+  assert.match(meet, /fetch\(HT_TTS, \{\s*method: 'POST'/);
+  assert.doesNotMatch(meet, /\?text=/);
+});
+
+test('remote recognition never requests unsupported Azure Creole target', () => {
+  const remote = fs.readFileSync(path.join(__dirname, '..', 'cp-remote.js'), 'utf8');
+  assert.match(remote, /state\.myLang === 'ht' \|\| state\.mySpeechLang === 'fr-HT'/);
+  assert.match(remote, /AZURE_TARGETS\.has\(code\) && code !== state\.myLang/);
+  assert.match(remote, /const AZURE_TARGETS = new Set\(/);
+  assert.doesNotMatch(remote, /'ht'\s*,\s*'fr'/);
+  assert.doesNotMatch(remote, /\['en', 'fr', 'es', 'pt', 'ht', 'de'\]/);
+});

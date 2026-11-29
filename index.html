@@ -730,6 +730,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
   </div>
   <div id="confHint" style="text-align:center;font-size:12.5px;color:var(--muted,#8b93a7);margin-bottom:8px;">🎙 You speak <b id="confSrcLang">English</b> — the room reads you live in every language</div>
     <button class="btn btn-primary" id="confBtn" onclick="toggleConference()">▶ Start live session</button>
+    <button class="btn btn-outline" id="confOriginalVoiceBtn" type="button" aria-pressed="false"
+      onclick="toggleConfOriginalVoice()" style="margin-top:10px;">🎤 Share my original voice (opt-in)</button>
   </div>
 
   <div class="bottom-nav">
@@ -968,6 +970,8 @@ const LANG_TRANS = {
 let currentLangA = {flag:'🇺🇸',name:'English'};
 let currentLangB = {flag:'🇫🇷',name:'French'};
 let activeSpeaker = 'A';
+let twoWayAutoRunning = false;
+let twoWaySessionId = 0;
 let pickingFor = 'A';
 let isListening = false;
 let demoInterval = null;
@@ -1017,6 +1021,8 @@ function nextOnboard(){
 
 // ── Call screen ───────────────────────────────────────────────
 function showCall(){
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
   showScreen('call');
   updateCallUI();
   buildWaveform();
@@ -1029,15 +1035,22 @@ function updateTurnLabel(){
   if(!lbl) return;
   if(remoteMode){ lbl.textContent=''; return; }
   const lang = activeSpeaker === 'A' ? currentLangA : currentLangB;
-  lbl.textContent = `Speaker ${activeSpeaker} · ${lang.flag} ${lang.name} · Tap to speak`;
+  lbl.textContent = `Speaker ${activeSpeaker} · ${lang.flag} ${lang.name} · ${twoWayAutoRunning ? 'Listening automatically' : 'Tap to speak'}`;
 }
 
-function switchToSpeaker(who){
+function switchToSpeaker(who, sessionId){
+  if(sessionId !== undefined && (!twoWayAutoRunning || sessionId !== twoWaySessionId)) return;
+  if(!document.getElementById('call')?.classList.contains('active') || remoteMode) return;
   activeSpeaker = who;
   updateTurnLabel();
-  document.getElementById('micBtn').classList.remove('listening');
-  document.getElementById('micLabel').textContent='Tap to speak';
-  animateWave(false);
+  if(twoWayAutoRunning){
+    if(who === 'B') startListeningB();
+    else startListening();
+  } else {
+    document.getElementById('micBtn').classList.remove('listening');
+    document.getElementById('micLabel').textContent='Tap to speak';
+    animateWave(false);
+  }
 }
 
 function updateCallUI(){
@@ -1052,6 +1065,10 @@ function updateCallUI(){
 }
 
 function swapLangs(){
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
+  if(isListening) stopListening();
+  if(isListeningB) stopListeningB();
   [currentLangA,currentLangB]=[currentLangB,currentLangA];
   updateCallUI();
   document.getElementById('origA').textContent='Languages swapped. Tap mic to speak.';
@@ -1319,16 +1336,40 @@ function toggleMic(){
     }
     return;
   }
-  if(activeSpeaker === 'B'){
-    if(isListeningB){ stopListeningB(); } else { startListeningB(); }
-  } else {
-    if(isListening){ stopListening(); } else { startListening(); }
+  if(isListening || isListeningB){
+    twoWayAutoRunning = false;
+    ++twoWaySessionId;
+    if(isListening) stopListening();
+    if(isListeningB) stopListeningB();
+    return;
   }
+  twoWayAutoRunning = true;
+  ++twoWaySessionId;
+  if(activeSpeaker === 'B') startListeningB();
+  else startListening();
+}
+
+function failTwoWayRecognition(error, sessionId){
+  if(sessionId !== twoWaySessionId || !twoWayAutoRunning) return;
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
+  if(isListening) stopListening();
+  if(isListeningB) stopListeningB();
+  showMicError(error && error.message ? error.message : String(error || 'Speech recognition unavailable'));
+}
+
+function checkTwoWayLanguages(sessionId){
+  if(currentLangA.name !== 'Haitian Creole' && currentLangB.name !== 'Haitian Creole') return true;
+  failTwoWayRecognition(new Error('Haitian Creole speech/translation is not yet available. French must not be substituted. Please use a validated language pair.'), sessionId);
+  return false;
 }
 
 async function startListening(){
+  const sessionId = twoWaySessionId;
+  if(!checkTwoWayLanguages(sessionId)) return;
   try{ await ensureMic(); }
-  catch(e){ showMicError(e.message); return; }
+  catch(e){ failTwoWayRecognition(e,sessionId); return; }
+  if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
   isListening=true;
   const btn=document.getElementById('micBtn');
   btn.classList.add('listening');
@@ -1341,18 +1382,19 @@ async function startListening(){
   if(typeof SpeechSDK !== 'undefined'){
     try{
       const tk = await getCpToken();
+      if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListening) return;
       const speechConfig = tk.isKey
         ? SpeechSDK.SpeechTranslationConfig.fromSubscription(tk.token, tk.region)
         : SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
       speechConfig.speechRecognitionLanguage = LANG_SPEECH[currentLangA.name] || 'en-US';
       const targetLang = LANG_TRANS[currentLangB.name] || 'fr';
-      // Azure Speech SDK doesn't support 'ht' (Haitian Creole) as a translation target
-      // Use French as the Azure target, then route TTS through ElevenLabs
-      const azureTargetLang = targetLang === 'ht' ? 'fr' : targetLang;
+      // Creole pairs are rejected by checkTwoWayLanguages; never fake French.
+      const azureTargetLang = targetLang;
       speechConfig.addTargetLanguage(azureTargetLang);
 
       const audioConfig = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
       azureRecognizer = new SpeechSDK.TranslationRecognizer(speechConfig, audioConfig);
+      const activeRecognizer = azureRecognizer;
 
       // Show interim results as user speaks
       azureRecognizer.recognizing = (s, e) => {
@@ -1363,6 +1405,7 @@ async function startListening(){
 
       // Final result with translation + TTS playback — keep listening after each phrase
       azureRecognizer.recognized = (s, e) => {
+        if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListening || azureRecognizer !== activeRecognizer) return;
         if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech){
           const original = e.result.text;
           const translated = e.result.translations.get(azureTargetLang);
@@ -1370,36 +1413,37 @@ async function startListening(){
           typeText('transA', translated || '[Translation unavailable]');
           // Stop A's mic, play TTS for B, then switch turn to B
           stopListening();
-          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('B'));
+          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('B', sessionId));
         }
       };
 
       azureRecognizer.canceled = (s, e) => {
         // Only act on actual errors, not normal end-of-speech pauses
         if(e.reason === SpeechSDK.CancellationReason.Error){
-          runDemoTranslation(); // keep mic on
+          failTwoWayRecognition(new Error('Azure speech recognition failed'), sessionId);
         }
       };
 
       azureRecognizer.startContinuousRecognitionAsync(
         ()=>{}, // success
-        ()=>{ runDemoTranslation(); } // error → demo, keep mic on
+        (error)=>{ failTwoWayRecognition(error, sessionId); }
       );
 
     } catch(err){
-      runDemoTranslation(); // keep mic on even if Azure fails
+      failTwoWayRecognition(err, sessionId);
     }
   } else {
-    // Fallback demo mode
-    runDemoTranslation();
+    failTwoWayRecognition(new Error('Speech engine unavailable. Please reconnect and reload.'), sessionId);
   }
 }
 
 function stopListening(){
   isListening=false;
   if(azureRecognizer){
-    try{ azureRecognizer.stopContinuousRecognitionAsync(()=>{ azureRecognizer.close(); azureRecognizer=null; }); }
-    catch(e){ azureRecognizer=null; }
+    const old = azureRecognizer;
+    azureRecognizer = null;
+    try{ old.stopContinuousRecognitionAsync(()=>{ old.close(); }); }
+    catch(e){ try{ old.close(); }catch(_){} }
   }
   if(recognition){try{recognition.stop();}catch(e){}}
   document.getElementById('micBtn').classList.remove('listening');
@@ -1410,12 +1454,15 @@ function stopListening(){
 // ── Speaker B mic (Two-Way Call only) ────────────────────────
 function toggleMicB(){
   try{ getRCAudioCtx(); }catch(e){}
-  if(isListeningB){ stopListeningB(); } else { startListeningB(); }
+  toggleMic();
 }
 
 async function startListeningB(){
+  const sessionId = twoWaySessionId;
+  if(!checkTwoWayLanguages(sessionId)) return;
   try{ await ensureMic(); }
-  catch(e){ showMicError(e.message); return; }
+  catch(e){ failTwoWayRecognition(e,sessionId); return; }
+  if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
   if(isListening){ stopListening(); }
   isListeningB=true;
   document.getElementById('micBtn').classList.add('listening');
@@ -1427,21 +1474,24 @@ async function startListeningB(){
   if(typeof SpeechSDK !== 'undefined'){
     try{
       const tk = await getCpToken();
+      if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListeningB) return;
       const speechConfig = tk.isKey
         ? SpeechSDK.SpeechTranslationConfig.fromSubscription(tk.token, tk.region)
         : SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
       speechConfig.speechRecognitionLanguage = LANG_SPEECH[currentLangB.name] || 'fr-FR';
       const targetLang = LANG_TRANS[currentLangA.name] || 'en';
-      const azureTargetLang = targetLang === 'ht' ? 'fr' : targetLang;
+      const azureTargetLang = targetLang;
       speechConfig.addTargetLanguage(azureTargetLang);
 
       const audioConfig = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
       azureRecognizerB = new SpeechSDK.TranslationRecognizer(speechConfig, audioConfig);
+      const activeRecognizerB = azureRecognizerB;
 
       azureRecognizerB.recognizing = (s, e) => {
         if(e.result.text) document.getElementById('origB').innerHTML = e.result.text + '<span class="cursor-blink"></span>';
       };
       azureRecognizerB.recognized = (s, e) => {
+        if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListeningB || azureRecognizerB !== activeRecognizerB) return;
         if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech){
           const original = e.result.text;
           const translated = e.result.translations.get(azureTargetLang);
@@ -1449,22 +1499,25 @@ async function startListeningB(){
           typeText('transB', translated || '[Translation unavailable]');
           // Stop B's mic, play TTS for A, then switch turn back to A
           stopListeningB();
-          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('A'));
+          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('A', sessionId));
         }
       };
       azureRecognizerB.canceled = (s, e) => {
-        if(e.reason === SpeechSDK.CancellationReason.Error) stopListeningB();
+        if(e.reason === SpeechSDK.CancellationReason.Error && azureRecognizerB === activeRecognizerB)
+          failTwoWayRecognition(new Error('Azure speech recognition failed'), sessionId);
       };
-      azureRecognizerB.startContinuousRecognitionAsync(()=>{}, ()=>{ stopListeningB(); });
-    } catch(err){ stopListeningB(); }
-  } else { stopListeningB(); }
+      azureRecognizerB.startContinuousRecognitionAsync(()=>{}, (err)=>{ failTwoWayRecognition(err,sessionId); });
+    } catch(err){ failTwoWayRecognition(err,sessionId); }
+  } else { failTwoWayRecognition(new Error('Speech engine unavailable'),sessionId); }
 }
 
 function stopListeningB(){
   isListeningB=false;
   if(azureRecognizerB){
-    try{ azureRecognizerB.stopContinuousRecognitionAsync(()=>{ azureRecognizerB.close(); azureRecognizerB=null; }); }
-    catch(e){ azureRecognizerB=null; }
+    const old = azureRecognizerB;
+    azureRecognizerB = null;
+    try{ old.stopContinuousRecognitionAsync(()=>{ old.close(); }); }
+    catch(e){ try{ old.close(); }catch(_){} }
   }
   document.getElementById('micBtn').classList.remove('listening');
   document.getElementById('micLabel').textContent='Tap to speak';
@@ -1558,6 +1611,9 @@ async function speakCallTTS(text, langCode, creds, onDone) {
 
 // ── Fin d'appel (local ou distance) ───────────────────────────
 function endCall(){
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
+  if(isListeningB) stopListeningB();
   if(remoteMode){
     try{ CPRemote.leave(); }catch(e){}
     remoteMode=false;
@@ -1576,6 +1632,8 @@ function endCall(){
 
 // ── Language Picker ───────────────────────────────────────────
 function openLangPicker(side){
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
   pickingFor=side;
   // In Two-Way Call, clicking a language panel also switches whose turn it is
   if(!remoteMode && document.getElementById('call')?.classList.contains('active')){
@@ -1611,6 +1669,10 @@ function renderLangList(langs){
 }
 
 function selectLang(flag,name){
+  twoWayAutoRunning = false;
+  ++twoWaySessionId;
+  if(isListening) stopListening();
+  if(isListeningB) stopListeningB();
   if(pickingFor==='A') currentLangA={flag,name};
   else currentLangB={flag,name};
   document.getElementById('langModal').classList.remove('open');
@@ -1644,7 +1706,7 @@ function setConfSpeaker(name, flag){
   if(el) el.textContent = name;
   highlightConfSpeaker(name);
   if(confActive){
-    stopConference('⏳ Switching speaker…');
+    stopConference('⏳ Switching speaker…', true);
     setTimeout(()=>startConference(), 700);
   }
 }
@@ -1661,7 +1723,79 @@ function speakConf(text, code){
 }
 let confRecognizer = null;
 let confActive = false;
-let confCurrentTargets = []; // tracks languages the active recognizer is translating to
+let confOriginalVoice = false;
+let confOriginalVoiceAttempt = 0;
+
+function syncConfOriginalVoiceButtons(){
+  for(const id of ['confOriginalVoiceBtn','attOriginalVoiceBtn']){
+    const b = document.getElementById(id);
+    if(!b) continue;
+    b.textContent = confOriginalVoice ? '⏹ Stop sharing my original voice' : '🎤 Share my original voice (opt-in)';
+    b.setAttribute('aria-pressed', confOriginalVoice ? 'true' : 'false');
+  }
+}
+function stopConfOriginalVoice(){
+  ++confOriginalVoiceAttempt;
+  confOriginalVoice = false;
+  try { CPRemote.stopAudioStream(); } catch(_) {}
+  syncConfOriginalVoiceButtons();
+}
+async function toggleConfOriginalVoice(){
+  if(confOriginalVoice){ stopConfOriginalVoice(); return; }
+  // Permission is only requested after a genuine button click.
+  if(!CPRemote || !CPRemote.room){
+    alert('Join a conference room or create its invitation QR before sharing your microphone.');
+    return;
+  }
+  const attempt = ++confOriginalVoiceAttempt;
+  try{
+    const started = await CPRemote.startAudioStream();
+    if(attempt !== confOriginalVoiceAttempt || !CPRemote.room){
+      try { CPRemote.stopAudioStream(); } catch(_) {}
+      return;
+    }
+    if(started !== true){
+      alert('Original voice could not start. Check microphone permission and WebRTC connectivity.');
+      syncConfOriginalVoiceButtons();
+      return;
+    }
+    confOriginalVoice = true;
+    syncConfOriginalVoiceButtons();
+  }catch(_){
+    confOriginalVoice = false;
+    syncConfOriginalVoiceButtons();
+    alert('Original voice unavailable. Check microphone permissions.');
+  }
+}
+let confCurrentTargets = []; // tracks the effective recognition targets
+// Numeric, session-local performance diagnostics only: no audio or transcripts.
+const CONF_SEGMENTATION_SILENCE_MS = 650;
+const confPerf = { startAt: 0, firstPartialMs: null, firstFinalMs: null, lastAzureLatencyMs: null };
+window.LQConferenceDiagnostics = () => ({
+  segmentationMs: CONF_SEGMENTATION_SILENCE_MS,
+  firstPartialMs: confPerf.firstPartialMs,
+  firstFinalMs: confPerf.firstFinalMs,
+  lastAzureLatencyMs: confPerf.lastAzureLatencyMs
+});
+// Azure cannot be asked to translate directly into Haitian Creole ('ht').
+// Compute one deterministic target set so roster refreshes don't repeatedly
+// stop the microphone when a language is unsupported or over capacity.
+function confTargetSet(attendeeCodes, speakerName) {
+  const speakerCode = LANG_TRANS[speakerName];
+  const supported = new Set(Object.values(LANG_TRANS).filter(code => code !== 'ht'));
+  // Sorting makes target selection immune to harmless roster reordering.
+  const attendees = [...new Set((attendeeCodes || []).filter(code =>
+    supported.has(code) && code !== speakerCode))].sort();
+  const fallback = CONF_TARGETS.map(name => LANG_TRANS[name]);
+  const desired = [...attendees, ...fallback];
+  return [...new Set(desired.filter(code => supported.has(code) && code !== speakerCode))].slice(0, 6);
+}
+function confTargetsChanged(attendeeCodes) {
+  const desired = confTargetSet(attendeeCodes, confLang.name);
+  return desired.length !== confCurrentTargets.length ||
+    desired.some((code, i) => code !== confCurrentTargets[i]);
+}
+
 
 function escapeHtml(s){
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1671,7 +1805,7 @@ function toggleConference(){
   if(confActive){ stopConference(); } else { startConference(); }
 }
 
-async function startConference(){
+async function startConference(options = {}){
   const btn = document.getElementById('confBtn');
   if(typeof SpeechSDK === 'undefined'){
     alert('Speech engine unavailable — check your connection and reload.');
@@ -1686,27 +1820,58 @@ async function startConference(){
     const cfg = SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
     window.__confTk = tk;
     cfg.speechRecognitionLanguage = LANG_SPEECH[confLang.name] || 'en-US';
-    // Build targets: actual attendee languages first (so they always hear the speaker),
-    // then fill from CONF_TARGETS. Azure max = 6 target languages.
+    // Experimental: shorten the silence before a final utterance (default
+    // segmentation can wait noticeably after each phrase). Must be field-tested
+    // for accidental cuts with real French, Creole-accented, and other speech.
+    if(SpeechSDK.PropertyId?.Speech_SegmentationSilenceTimeoutMs !== undefined &&
+       typeof cfg.setProperty === 'function') {
+      cfg.setProperty(SpeechSDK.PropertyId.Speech_SegmentationSilenceTimeoutMs,
+                      String(CONF_SEGMENTATION_SILENCE_MS));
+    }
+    // Up to six supported Azure target languages; never mislabel French as Creole.
     const attendeeLangs = (CPRemote.peers || []).map(p => p.lang).filter(Boolean);
-    const baseLangs = CONF_TARGETS.filter(n => n !== confLang.name).map(n => LANG_TRANS[n]).filter(Boolean);
-    const targets = [...new Set([...attendeeLangs, ...baseLangs])].slice(0, 6);
+    const targets = confTargetSet(attendeeLangs, confLang.name);
     confCurrentTargets = [...targets];
     targets.forEach(t => cfg.addTargetLanguage(t));
 
     const audio = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
     confRecognizer = new SpeechSDK.TranslationRecognizer(cfg, audio);
+    const activeConfRecognizer = confRecognizer;
 
-    document.getElementById('confTranscript').innerHTML = '';
+    if(!options.preserveTranscript) document.getElementById('confTranscript').innerHTML = '';
+    confPerf.startAt = performance.now();
+    confPerf.firstPartialMs = null;
+    confPerf.firstFinalMs = null;
+    confPerf.lastAzureLatencyMs = null;
     highlightConfSpeaker(confLang.name);
 
-    confRecognizer.recognizing = (s, e) => { if(e.result.text) showConfInterim(e.result.text); };
+    confRecognizer.recognizing = (s, e) => {
+      if(confRecognizer !== activeConfRecognizer) return;
+      if(e.result.text){
+        if(confPerf.firstPartialMs === null)
+          confPerf.firstPartialMs = Math.round(performance.now() - confPerf.startAt);
+        showConfInterim(e.result.text, e.result.translations, targets);
+      }
+    };
     confRecognizer.recognized = (s, e) => {
+      if(confRecognizer !== activeConfRecognizer) return;
       if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech && e.result.text){
+        if(confPerf.firstFinalMs === null)
+          confPerf.firstFinalMs = Math.round(performance.now() - confPerf.startAt);
+        try{
+          const property = SpeechSDK.PropertyId?.SpeechServiceResponse_RecognitionLatencyMs;
+          const ms = property === undefined ? null : Number(e.result.properties?.getProperty(property));
+          if(ms !== null && Number.isFinite(ms) && ms >= 0)
+            confPerf.lastAzureLatencyMs = ms;
+        }catch(_){}
         addLiveConfLine(e.result.text, e.result.translations, targets);
       }
     };
-    confRecognizer.canceled = () => { stopConference('▶ Resume session'); };
+    // An old recognizer can emit "canceled" after it was intentionally stopped.
+    // Never let it terminate the replacement instance.
+    confRecognizer.canceled = () => {
+      if(confRecognizer === activeConfRecognizer) stopConference('▶ Resume session');
+    };
 
     confRecognizer.startContinuousRecognitionAsync(
       () => { confActive = true; btn.textContent = '⏹ Stop session'; },
@@ -1718,15 +1883,18 @@ async function startConference(){
   }
 }
 
-function stopConference(label){
+function stopConference(label, keepOriginalVoice = false){
+  if(!keepOriginalVoice) stopConfOriginalVoice();
   confActive = false;
   confCurrentTargets = [];
   const btn = document.getElementById('confBtn');
   if(btn) btn.textContent = label || '▶ Start live session';
   clearConfInterim();
   if(confRecognizer){
-    try{ confRecognizer.stopContinuousRecognitionAsync(() => { confRecognizer.close(); confRecognizer = null; }); }
-    catch(e){ confRecognizer = null; }
+    const oldRecognizer = confRecognizer;
+    confRecognizer = null;
+    try{ oldRecognizer.stopContinuousRecognitionAsync(() => { oldRecognizer.close(); }); }
+    catch(e){ try{ oldRecognizer.close(); }catch(_){} }
   }
   document.querySelectorAll('.participant-card').forEach(c => {
     c.classList.remove('speaking');
@@ -1748,7 +1916,7 @@ function highlightConfSpeaker(langName){
   });
 }
 
-function showConfInterim(text){
+function showConfInterim(text, translations, targets = []){
   let el = document.getElementById('confInterim');
   if(!el){
     el = document.createElement('div');
@@ -1761,7 +1929,14 @@ function showConfInterim(text){
   tc.scrollTop = tc.scrollHeight;
   // Broadcast partial to remote attendees
   if(currentRoomCode && CPRemote.room){
-    try { CPRemote.sendRaw({type:'partial_utterance', srcLang: LANG_TRANS[confLang.name]||'en', original: text, translations: {}}); } catch(e){}
+    // Forward *actual* partial translations when Azure provides them.
+    // Never label the source utterance as a successful translation.
+    const partials = {};
+    for(const code of targets){
+      try { const value = translations && translations.get(code); if(value) partials[code] = value; }
+      catch(_) {}
+    }
+    try { CPRemote.sendRaw({type:'partial_utterance', srcLang: LANG_TRANS[confLang.name]||'en', original: text, translations: partials}); } catch(e){}
   }
 }
 
@@ -2135,11 +2310,27 @@ async function showAttendeeView(name){
 }
 
 function leaveAttendeeView(){
+  stopConfOriginalVoice();
   confAttendeeActive = false;
   try { CPRemote.leave(); } catch(e){}
   document.getElementById('confAttendeeView').style.display = 'none';
   document.getElementById('attPartialText').textContent = '';
   document.getElementById('attFinalText').textContent = '';
+}
+
+// Only present received text as translated if a translation actually exists.
+// For same-language listening the original is already the correct output.
+// For all other unsupported/missing pairs, show a clear unavailable state.
+function conferenceAttendeeText(message, languageCode) {
+  if(message && message.translations &&
+     typeof message.translations[languageCode] === 'string' &&
+     message.translations[languageCode].trim()) {
+    return { text: message.translations[languageCode], translated: true };
+  }
+  if(message && message.srcLang === languageCode && typeof message.original === 'string') {
+    return { text: message.original, translated: true };
+  }
+  return { text: 'Translation unavailable for the selected language', translated: false };
 }
 
 // Wire up CPRemote events for conference attendees
@@ -2148,44 +2339,47 @@ CPRemote.on((type, data) => {
   // restart the recognizer so their language is included (simultaneous for all listeners)
   if(type === 'roster' && confActive && !confAttendeeActive) {
     const attendees = (data.participants || []);
-    const needsRestart = attendees.some(p => p.lang && !confCurrentTargets.includes(p.lang));
-    if(needsRestart) {
-      stopConference('⏳ Adding language…');
-      setTimeout(() => startConference(), 700);
+    if(confTargetsChanged(attendees.map(p => p.lang))) {
+      // Retain the real conference transcript across unavoidable Azure restarts.
+      stopConference('⏳ Updating languages…', true);
+      setTimeout(() => startConference({preserveTranscript:true}), 700);
     }
     return;
   }
   if(confAttendeeActive){
     if(type === 'partial_utterance'){
-      const txt = data.translations?.[confJoinLang.code] || data.original || '';
-      document.getElementById('attPartialText').innerHTML = txt + '<span style="display:inline-block;width:2px;height:14px;background:#4f8ef7;animation:blink .7s infinite;vertical-align:middle;margin-left:2px;"></span>';
+      const view = conferenceAttendeeText(data, confJoinLang.code);
+      // textContent prevents remote utterances from becoming injected HTML.
+      document.getElementById('attPartialText').textContent = view.translated ? view.text : '';
       document.getElementById('attFinalText').textContent = '';
     }
     if(type === 'utterance'){
-      const txt = data.translations?.[confJoinLang.code] || data.original || '';
+      const view = conferenceAttendeeText(data, confJoinLang.code);
       document.getElementById('attPartialText').textContent = '';
-      document.getElementById('attFinalText').textContent = txt;
-      if(txt) speakConf(txt, confJoinLang.code);
+      document.getElementById('attFinalText').textContent = view.text;
+      if(view.translated && view.text) speakConf(view.text, confJoinLang.code);
     }
     return;
   }
   // Existing Remote Call events
   if(type === 'partial'){
-    document.getElementById('origA').innerHTML = data.text + '<span class="cursor-blink"></span>';
+    document.getElementById('origA').textContent = data.text || '';
   }
   if(type === 'final'){
     document.getElementById('origA').textContent = data.original;
-    document.getElementById('transA').textContent = Object.values(data.translations)[0] || '';
+    document.getElementById('transA').textContent = Object.values(data.translations || {})[0] || '';
   }
   if(type === 'utterance'){
     const myLang = LANG_TRANS[currentLangA.name] || 'en';
     document.getElementById('origB').textContent = data.original;
-    document.getElementById('transB').textContent = data.translations[myLang] || Object.values(data.translations)[0] || '';
+    const translated = data.translations?.[myLang];
+    document.getElementById('transB').textContent = translated ||
+      (data.srcLang === myLang ? data.original : 'Translation unavailable for ' + currentLangA.name);
   }
   if(type === 'partial_utterance' && remoteMode){
     const myLang = LANG_TRANS[currentLangA.name] || 'en';
-    const txt = data.translations?.[myLang] || data.original || '';
-    if(txt) document.getElementById('origB').innerHTML = txt + '<span class="cursor-blink"></span>';
+    const txt = data.translations?.[myLang] || (data.srcLang === myLang ? data.original : '');
+    if(txt) document.getElementById('origB').textContent = txt;
   }
   if(type === 'audio_chunk' && remoteMode){
     handleRemoteAudioChunk(data);
@@ -2993,6 +3187,8 @@ function stopAmbient() {
     <div id="attFinalText" style="font-size:17px;color:#e8edf5;margin-top:8px;line-height:1.6;"></div>
   </div>
   <div style="font-size:12px;color:#64748b;text-align:center;margin-bottom:20px;" id="attLangLabel"></div>
+  <button id="attOriginalVoiceBtn" type="button" aria-pressed="false" onclick="toggleConfOriginalVoice()"
+    style="background:#1d2e40;border:1px solid #4f8ef7;color:#e8edf5;border-radius:20px;padding:10px 20px;margin-bottom:12px;cursor:pointer;">🎤 Share my original voice (opt-in)</button>
   <button onclick="leaveAttendeeView()" style="background:rgba(239,68,68,0.15);border:1px solid #ef4444;color:#ef4444;border-radius:20px;padding:10px 28px;font-size:14px;font-weight:600;cursor:pointer;">Leave</button>
 </div>
 
