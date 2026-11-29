@@ -53,27 +53,43 @@
   // ── Azure token ──────────────────────────────────────────────────
   // Returns {token, region, isKey:false} — token is always served by the CP server.
   // Everyone shares the same Azure key via the server; no per-user key required.
+
+  let _tokenCache = { token: null, region: null, exp: 0 };
+
   async function getAzureToken() {
-    // Fast path — server already awake
+    const now = Date.now();
+    if (_tokenCache.token && now < _tokenCache.exp) {
+      return { token: _tokenCache.token, region: _tokenCache.region, isKey: false };
+    }
+    // Fast path — serveur déjà réveillé
     try {
       const ctrl = new AbortController();
       const tid = setTimeout(() => ctrl.abort(), 5000);
       const r = await fetch(CP_TOKEN_URL, { signal: ctrl.signal });
       clearTimeout(tid);
-      if (r.ok) return { ...(await r.json()), isKey: false };
+      if (r.ok) {
+        const j = await r.json();
+        _tokenCache = { token: j.token, region: j.region, exp: Date.now() + 8 * 60 * 1000 };
+        return { ...j, isKey: false };
+      }
     } catch (_) {}
-
-    // Server may be waking (Render free tier sleeps after 15 min) — retry with 45s window
+    // Serveur peut-être en réveil — nouvelle tentative, fenêtre 45 s
     try {
       const ctrl = new AbortController();
       const tid = setTimeout(() => ctrl.abort(), 45000);
       const r = await fetch(CP_TOKEN_URL, { signal: ctrl.signal });
       clearTimeout(tid);
-      if (r.ok) return { ...(await r.json()), isKey: false };
+      if (r.ok) {
+        const j = await r.json();
+        _tokenCache = { token: j.token, region: j.region, exp: Date.now() + 8 * 60 * 1000 };
+        return { ...j, isKey: false };
+      }
     } catch (_) {}
-
     throw new Error('Translation service unavailable. Please try again in a moment.');
   }
+
+  // Compatibility: cp-meet.js obtains tokens through the Remote Call manager.
+  window.CPToken = { get: getAzureToken };
 
   function makeSpeechTranslationConfig({ token, region, isKey }) {
     return isKey
@@ -315,7 +331,7 @@
     nl: 'nl-NL-MaartenNeural',  pl: 'pl-PL-MarekNeural',
     sv: 'sv-SE-MattiasNeural',  tr: 'tr-TR-AhmetNeural',
     sw: 'sw-KE-RafikiNeural',   el: 'el-GR-NestorasNeural',
-    vi: 'vi-VN-NamMinhNeural',  ht: 'fr-CA-JeanNeural',
+    vi: 'vi-VN-NamMinhNeural',
   };
 
   function speakTranslation(m) {
@@ -327,6 +343,27 @@
     state.ttsQueue = state.ttsQueue.then(() => new Promise(async (resolve) => {
       try {
         const ctx = getAudioCtx(); // always use pre-unlocked AudioContext
+          if (state.myLang === 'ht') {
+            // Never pronounce Haitian Creole using a French Azure voice.
+            const r = await fetch(HT_TTS_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text }),
+            });
+            if (!r.ok) {
+              console.warn('[CPRemote] Haitian Creole audio unavailable:', r.status);
+              resolve();
+              return;
+            }
+            const data = await r.arrayBuffer();
+            const decoded = await ctx.decodeAudioData(data.slice(0));
+            const src = ctx.createBufferSource();
+            src.buffer = decoded;
+            src.connect(ctx.destination);
+            src.onended = resolve;
+            src.start(0);
+            return;
+          }
           // Azure TTS REST API — bypass SDK's internal AudioContext (which starts suspended)
           const creds = await getAzureToken();
           const voice = TTS_VOICES[state.myLang] || 'en-US-GuyNeural';
