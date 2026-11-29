@@ -53,26 +53,59 @@
   // ── Azure token ──────────────────────────────────────────────────
   // Returns {token, region, isKey:false} — token is always served by the CP server.
   // Everyone shares the same Azure key via the server; no per-user key required.
+
+  // Share the same short-lived Azure token between Two-Way, Remote Call and
+  // concurrent callers. The cache exists only in this browser tab's memory.
+  // Do not persist or log credentials. The server remains responsible for auth.
+  function sharedCpAzureToken(url) {
+    if (!window.__cpAzureTokenRequest) {
+      const entries = new Map();
+      window.__cpAzureTokenRequest = function (endpoint) {
+        let item = entries.get(endpoint);
+        const now = Date.now();
+        if (item && item.value && now < item.exp) return Promise.resolve(item.value);
+        if (item && item.pending) return item.pending;
+        item = item || { value: null, exp: 0, pending: null };
+        entries.set(endpoint, item);
+
+        const request = async (timeoutMs) => {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+          try {
+            const response = await fetch(endpoint, { signal: ctrl.signal, cache: 'no-store' });
+            // Authentication/configuration errors must not be hidden by a retry.
+            if (response.status === 401 || response.status === 403) {
+              throw Object.assign(new Error('Token service denied access'), { fatal: true });
+            }
+            if (!response.ok) throw new Error('Token service HTTP ' + response.status);
+            const data = await response.json();
+            if (!data || typeof data.token !== 'string' || !data.token ||
+                typeof data.region !== 'string' || !data.region) {
+              throw Object.assign(new Error('Invalid token response'), { fatal: true });
+            }
+            return { token: data.token, region: data.region, isKey: false };
+          } finally { clearTimeout(timer); }
+        };
+
+        item.pending = (async () => {
+          let value;
+          try { value = await request(5000); }
+          catch (error) {
+            if (error.fatal) throw error;
+            value = await request(45000);
+          }
+          item.value = value;
+          item.exp = Date.now() + 8 * 60 * 1000;
+          return value;
+        })().finally(() => { item.pending = null; });
+        return item.pending;
+      };
+    }
+    return window.__cpAzureTokenRequest(url);
+  }
+
   async function getAzureToken() {
-    // Fast path — server already awake
-    try {
-      const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 5000);
-      const r = await fetch(CP_TOKEN_URL, { signal: ctrl.signal });
-      clearTimeout(tid);
-      if (r.ok) return { ...(await r.json()), isKey: false };
-    } catch (_) {}
-
-    // Server may be waking (Render free tier sleeps after 15 min) — retry with 45s window
-    try {
-      const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 45000);
-      const r = await fetch(CP_TOKEN_URL, { signal: ctrl.signal });
-      clearTimeout(tid);
-      if (r.ok) return { ...(await r.json()), isKey: false };
-    } catch (_) {}
-
-    throw new Error('Translation service unavailable. Please try again in a moment.');
+    return sharedCpAzureToken(CP_TOKEN_URL);
   }
 
   function makeSpeechTranslationConfig({ token, region, isKey }) {
