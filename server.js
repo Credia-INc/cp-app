@@ -67,34 +67,31 @@ app.use((req, res, next) => {
 });
 
 // ── Security guard for /api/token ────────────────────────────────────
-// Layer 1: Origin/Referer must be from an allowed caller
-// Layer 2: X-CP-App-Key must match env var
-// Layer 3: Rate limit per IP
+// A browser-supplied Origin/Referer is NOT authentication. Only trusted
+// server-to-server callers (e.g. Vercel proxy) may supply X-CP-App-Key.
+// CORS restrictions remain defense-in-depth, never an access credential.
 function guardToken(req, res, next) {
-  // Layer 1 — Origin or Referer check
-  // Note: server-to-server calls (Vercel → Render) may not send Origin,
-  // so we also accept requests that have the correct app key (Layer 2).
-  const origin  = req.headers.origin  || '';
-  const referer = req.headers.referer || '';
-  const originOk = ALLOWED_ORIGINS.some(o => origin.startsWith(o) || referer.startsWith(o));
-
-  // Layer 2 — secret app key
-  const keyOk = !CP_APP_KEY || req.headers['x-cp-app-key'] === CP_APP_KEY;
-
-  // Require at least one of: known origin OR correct key
-  // (In production both should be true for browser→Vercel→Render path)
-  if (!originOk && !keyOk) {
+  if (!CP_APP_KEY) {
+    return res.status(503).json({ error: 'Token service not configured' });
+  }
+  const provided = req.headers['x-cp-app-key'];
+  if (typeof provided !== 'string' || provided !== CP_APP_KEY) {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
-  // Layer 3 — rate limit
-  const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim()
-           || req.socket.remoteAddress
-           || 'unknown';
+  // If supplied, Origin must match one of the exact known origins; do not
+  // accept lookalike hosts such as "loquivox.app.attacker.example".
+  const origin = req.headers.origin;
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+
+  // X-Forwarded-For is only trustworthy behind a configured reverse proxy.
+  // Use the socket peer until a trusted-proxy policy is explicitly set up.
+  const ip = req.socket.remoteAddress || 'unknown';
   if (!checkRateLimit(ip)) {
     return res.status(429).json({ error: 'Rate limit exceeded. Try again in a moment.' });
   }
-
   next();
 }
 
