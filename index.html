@@ -2363,21 +2363,23 @@ CPRemote.on((type, data) => {
   }
   // Existing Remote Call events
   if(type === 'partial'){
-    document.getElementById('origA').innerHTML = data.text + '<span class="cursor-blink"></span>';
+    document.getElementById('origA').textContent = data.text || '';
   }
   if(type === 'final'){
     document.getElementById('origA').textContent = data.original;
-    document.getElementById('transA').textContent = Object.values(data.translations)[0] || '';
+    document.getElementById('transA').textContent = Object.values(data.translations || {})[0] || '';
   }
   if(type === 'utterance'){
     const myLang = LANG_TRANS[currentLangA.name] || 'en';
     document.getElementById('origB').textContent = data.original;
-    document.getElementById('transB').textContent = data.translations[myLang] || Object.values(data.translations)[0] || '';
+    const translated = data.translations?.[myLang];
+    document.getElementById('transB').textContent = translated ||
+      (data.srcLang === myLang ? data.original : 'Translation unavailable for ' + currentLangA.name);
   }
   if(type === 'partial_utterance' && remoteMode){
     const myLang = LANG_TRANS[currentLangA.name] || 'en';
-    const txt = data.translations?.[myLang] || data.original || '';
-    if(txt) document.getElementById('origB').innerHTML = txt + '<span class="cursor-blink"></span>';
+    const txt = data.translations?.[myLang] || (data.srcLang === myLang ? data.original : '');
+    if(txt) document.getElementById('origB').textContent = txt;
   }
   if(type === 'audio_chunk' && remoteMode){
     handleRemoteAudioChunk(data);
