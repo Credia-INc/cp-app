@@ -92,6 +92,8 @@ test('both live audio engines avoid French substitution and use POST body for Cr
 test('remote recognition never requests unsupported Azure Creole target', () => {
   const remote = fs.readFileSync(path.join(__dirname, '..', 'cp-remote.js'), 'utf8');
   assert.match(remote, /state\.myLang === 'ht' \|\| state\.mySpeechLang === 'fr-HT'/);
-  assert.match(remote, /l !== 'ht' && l !== state\.myLang/);
+  assert.match(remote, /AZURE_TARGETS\.has\(code\) && code !== state\.myLang/);
+  assert.match(remote, /const AZURE_TARGETS = new Set\(/);
+  assert.doesNotMatch(remote, /'ht'\s*,\s*'fr'/);
   assert.doesNotMatch(remote, /\['en', 'fr', 'es', 'pt', 'ht', 'de'\]/);
 });
