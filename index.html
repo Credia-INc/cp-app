@@ -2335,7 +2335,7 @@ CPRemote.on((type, data) => {
     handleRemoteAudioChunk(data);
   }
   if(type === 'roster'){
-    const peers = (data.participants || []).filter(p => p.name !== (window._myRemoteName||''));
+    const peers = (data.participants || []).filter(p => p.id ? p.id !== CPRemote.selfId : p.name !== (window._myRemoteName||''));
     if(peers.length > 0 && remoteMode){
       const other = peers[0];
       // Find display name for their language code
