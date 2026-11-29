@@ -1698,6 +1698,7 @@ async function startConference(options = {}){
 
     const audio = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
     confRecognizer = new SpeechSDK.TranslationRecognizer(cfg, audio);
+    const activeConfRecognizer = confRecognizer;
 
     if(!options.preserveTranscript) document.getElementById('confTranscript').innerHTML = '';
     highlightConfSpeaker(confLang.name);
@@ -1708,7 +1709,11 @@ async function startConference(options = {}){
         addLiveConfLine(e.result.text, e.result.translations, targets);
       }
     };
-    confRecognizer.canceled = () => { stopConference('▶ Resume session'); };
+    // An old recognizer can emit "canceled" after it was intentionally stopped.
+    // Never let it terminate the replacement instance.
+    confRecognizer.canceled = () => {
+      if(confRecognizer === activeConfRecognizer) stopConference('▶ Resume session');
+    };
 
     confRecognizer.startContinuousRecognitionAsync(
       () => { confActive = true; btn.textContent = '⏹ Stop session'; },
