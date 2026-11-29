@@ -143,3 +143,59 @@ test('repeated room guesses are limited per socket without affecting valid membe
   assert.equal(invited.messages.filter(m => m.original === 'permitted').length, 1);
   assert.equal(attacker.messages.filter(m => m.original === 'permitted').length, 0);
 });
+
+test('joined and roster include unambiguous IDs even with duplicate names', () => {
+  const { socket } = start();
+  const host = socket(), guest = socket();
+  const room = create(host, 'Participant');
+  guest.say({ type: 'join', room, name: 'Participant' });
+  const hostId = last(host, 'joined').selfId;
+  const guestId = last(guest, 'joined').selfId;
+  assert.ok(typeof hostId === 'string' && hostId.length > 10);
+  assert.ok(typeof guestId === 'string' && hostId !== guestId);
+  const roster = last(host, 'roster').participants;
+  assert.equal(roster.length, 2);
+  assert.equal(new Set(roster.map(p => p.id)).size, 2);
+});
+
+test('WebRTC signaling is direct, room-scoped and sender identity cannot be forged', () => {
+  const { socket } = start();
+  const host = socket(), guest = socket(), outsider = socket();
+  const room = create(host, 'Host');
+  const hostId = last(host, 'joined').selfId;
+  const outsiderRoom = create(outsider, 'Outsider');
+  assert.ok(outsiderRoom !== room);
+  guest.say({ type: 'join', room, name: 'Guest' });
+  const guestId = last(guest, 'joined').selfId;
+  const outsiderId = last(outsider, 'joined').selfId;
+  guest.say({ type: 'signal', to: hostId, kind: 'offer', from: outsiderId, payload: { type: 'offer', sdp: 'test' } });
+  const signal = last(host, 'signal');
+  assert.equal(signal.from, guestId);
+  assert.equal(signal.kind, 'offer');
+  assert.equal(signal.payload.sdp, 'test');
+  guest.say({ type: 'signal', to: outsiderId, kind: 'ice', payload: { candidate: 'x' } });
+  assert.equal(last(outsider, 'signal'), undefined);
+});
+
+test('room state and chat are relayed without trusting forged sender identifiers', () => {
+  const { socket } = start();
+  const host = socket(), guest = socket();
+  const room = create(host, 'Host');
+  guest.say({ type: 'join', room, name: 'Guest' });
+  const guestId = last(guest, 'joined').selfId;
+  guest.say({ type: 'state', hand: true, voice: true });
+  const roster = last(host, 'roster').participants;
+  assert.ok(roster.some(p => p.id === guestId && p.hand && p.voice));
+  guest.say({ type: 'chat', fromId: 'forged', text: 'Hello', translations: { fr: 'Bonjour' } });
+  const chat = last(host, 'chat');
+  assert.equal(chat.fromId, guestId);
+  assert.equal(chat.translations.fr, 'Bonjour');
+});
+
+test('browser forwards signals, keeps peer IDs and offers original voice to late joiners', () => {
+  const remote = fs.readFileSync(path.join(__dirname, '..', 'cp-remote.js'), 'utf8');
+  const meet = fs.readFileSync(path.join(__dirname, '..', 'cp-meet.js'), 'utf8');
+  assert.match(remote,/state\.selfId = m\.selfId \|\| null/);
+  assert.match(remote,/state\.onEvent\(m\.type, m\)/);
+  assert.match(meet,/if \(S\.videoOn \|\| S\.voiceStream\)/);
+});
