@@ -67,3 +67,9 @@ test('restart retains transcript and closes only its former recognizer', () => {
   assert.match(html, /const oldRecognizer = confRecognizer;\s*confRecognizer = null;/);
   assert.match(html, /oldRecognizer\.stopContinuousRecognitionAsync\(\(\) => \{ oldRecognizer\.close\(\); \}\)/);
 });
+
+test('roster reordering alone never restarts conference recognizer', () => {
+  const c = setup();
+  c.confCurrentTargets = Array.from(c.targets(['fr','ar','es','ht'], 'English'));
+  assert.equal(c.changed(['es','ht','fr','ar']), false);
+});
