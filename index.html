@@ -1703,7 +1703,10 @@ async function startConference(options = {}){
     if(!options.preserveTranscript) document.getElementById('confTranscript').innerHTML = '';
     highlightConfSpeaker(confLang.name);
 
-    confRecognizer.recognizing = (s, e) => { if(e.result.text) showConfInterim(e.result.text); };
+    confRecognizer.recognizing = (s, e) => {
+      if(confRecognizer !== activeConfRecognizer) return;
+      if(e.result.text) showConfInterim(e.result.text, e.result.translations, targets);
+    };
     confRecognizer.recognized = (s, e) => {
       if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech && e.result.text){
         addLiveConfLine(e.result.text, e.result.translations, targets);
@@ -1757,7 +1760,7 @@ function highlightConfSpeaker(langName){
   });
 }
 
-function showConfInterim(text){
+function showConfInterim(text, translations, targets = []){
   let el = document.getElementById('confInterim');
   if(!el){
     el = document.createElement('div');
@@ -1770,7 +1773,14 @@ function showConfInterim(text){
   tc.scrollTop = tc.scrollHeight;
   // Broadcast partial to remote attendees
   if(currentRoomCode && CPRemote.room){
-    try { CPRemote.sendRaw({type:'partial_utterance', srcLang: LANG_TRANS[confLang.name]||'en', original: text, translations: {}}); } catch(e){}
+    // Forward *actual* partial translations when Azure provides them.
+    // Never label the source utterance as a successful translation.
+    const partials = {};
+    for(const code of targets){
+      try { const value = translations && translations.get(code); if(value) partials[code] = value; }
+      catch(_) {}
+    }
+    try { CPRemote.sendRaw({type:'partial_utterance', srcLang: LANG_TRANS[confLang.name]||'en', original: text, translations: partials}); } catch(e){}
   }
 }
 
@@ -2151,6 +2161,21 @@ function leaveAttendeeView(){
   document.getElementById('attFinalText').textContent = '';
 }
 
+// Only present received text as translated if a translation actually exists.
+// For same-language listening the original is already the correct output.
+// For all other unsupported/missing pairs, show a clear unavailable state.
+function conferenceAttendeeText(message, languageCode) {
+  if(message && message.translations &&
+     typeof message.translations[languageCode] === 'string' &&
+     message.translations[languageCode].trim()) {
+    return { text: message.translations[languageCode], translated: true };
+  }
+  if(message && message.srcLang === languageCode && typeof message.original === 'string') {
+    return { text: message.original, translated: true };
+  }
+  return { text: 'Translation unavailable for the selected language', translated: false };
+}
+
 // Wire up CPRemote events for conference attendees
 CPRemote.on((type, data) => {
   // Conference HOST: when an attendee joins with a language not yet targeted,
@@ -2166,15 +2191,16 @@ CPRemote.on((type, data) => {
   }
   if(confAttendeeActive){
     if(type === 'partial_utterance'){
-      const txt = data.translations?.[confJoinLang.code] || data.original || '';
-      document.getElementById('attPartialText').innerHTML = txt + '<span style="display:inline-block;width:2px;height:14px;background:#4f8ef7;animation:blink .7s infinite;vertical-align:middle;margin-left:2px;"></span>';
+      const view = conferenceAttendeeText(data, confJoinLang.code);
+      // textContent prevents remote utterances from becoming injected HTML.
+      document.getElementById('attPartialText').textContent = view.translated ? view.text : '';
       document.getElementById('attFinalText').textContent = '';
     }
     if(type === 'utterance'){
-      const txt = data.translations?.[confJoinLang.code] || data.original || '';
+      const view = conferenceAttendeeText(data, confJoinLang.code);
       document.getElementById('attPartialText').textContent = '';
-      document.getElementById('attFinalText').textContent = txt;
-      if(txt) speakConf(txt, confJoinLang.code);
+      document.getElementById('attFinalText').textContent = view.text;
+      if(view.translated && view.text) speakConf(view.text, confJoinLang.code);
     }
     return;
   }
