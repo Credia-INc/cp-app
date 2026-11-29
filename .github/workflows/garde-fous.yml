@@ -43,6 +43,9 @@ jobs:
       - name: Vérification de sécurité — jetons Azure
         run: node --test tests/token-guard.test.cjs
 
+      - name: Régression — isolation des salles WebSocket
+        run: node --test tests/ws-room-isolation.test.cjs
+
       # ══ BLOQUANT ═════════════════════════════════════════════════════
       # cp-meet.js porte le canal de sortie audio unique, le collecteur de
       # synthèse, l'historique réel et le remplacement des fausses
