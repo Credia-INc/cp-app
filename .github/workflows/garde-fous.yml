@@ -46,6 +46,9 @@ jobs:
       - name: Voix créole — aucune substitution française
         run: node --test tests/creole-tts.test.cjs
 
+      - name: Régression — isolation des salles WebSocket
+        run: node --test tests/ws-room-isolation.test.cjs
+
       # ══ BLOQUANT ═════════════════════════════════════════════════════
       # cp-meet.js porte le canal de sortie audio unique, le collecteur de
       # synthèse, l'historique réel et le remplacement des fausses
