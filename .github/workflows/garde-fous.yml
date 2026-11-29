@@ -43,6 +43,21 @@ jobs:
       - name: Vérification de sécurité — jetons Azure
         run: node --test tests/token-guard.test.cjs
 
+      - name: Cache Azure WP-1
+        run: node --test tests/token-cache.test.cjs
+
+      - name: WebSocket — isolation des salles
+        run: node --test tests/ws-room-isolation.test.cjs
+
+      - name: Two-Way — passage automatique
+        run: node --test tests/twoway-handoff.test.cjs
+
+      - name: Voix créole — aucune substitution française
+        run: node --test tests/creole-tts.test.cjs
+
+      - name: Conférence — stabilité et latence
+        run: node --test tests/conference-targets.test.cjs
+
       # ══ BLOQUANT ═════════════════════════════════════════════════════
       # cp-meet.js porte le canal de sortie audio unique, le collecteur de
       # synthèse, l'historique réel et le remplacement des fausses
