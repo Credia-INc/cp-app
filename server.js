@@ -13,7 +13,7 @@ const express = require('express');
 const { WebSocketServer, WebSocket } = require('ws');
 const http    = require('http');
 const https   = require('https');
-const { randomInt } = require('crypto');
+const { randomInt, randomUUID } = require('crypto');
 
 const app    = express();
 const server = http.createServer(app);
@@ -162,7 +162,7 @@ function broadcast(room, msg, exclude) {
 function rosterPayload(room) {
   return {
     type:         'roster',
-    participants: [...room].map(ws => ({ name: ws.name, lang: ws.lang })),
+    participants: [...room].map(ws => ({ id: ws.id, name: ws.name, lang: ws.lang, hand: !!ws.hand, voice: !!ws.voice, video: !!ws.video })),
   };
 }
 
@@ -181,6 +181,12 @@ function leaveRoom(ws) {
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 * 1024 });
 
 wss.on('connection', (ws) => {
+  ws.id          = randomUUID();
+  ws.hand        = false;
+  ws.voice       = false;
+  ws.video       = false;
+  ws.signalWindowStart = Date.now();
+  ws.signalCount = 0;
   ws.name        = 'Guest';
   ws.lang        = 'en';
   ws.currentRoom = null;
@@ -206,7 +212,8 @@ wss.on('connection', (ws) => {
         ws.send(JSON.stringify({
           type:         'joined',
           room:         code,
-          participants: [{ name: ws.name, lang: ws.lang }],
+          selfId:       ws.id,
+          participants: [{ id: ws.id, name: ws.name, lang: ws.lang, hand: false, voice: false, video: false }],
         }));
         break;
       }
@@ -236,8 +243,8 @@ wss.on('connection', (ws) => {
         ws.lang        = m.lang || 'en';
         ws.currentRoom = code;
         room.add(ws);
-        const participants = [...room].map(w => ({ name: w.name, lang: w.lang }));
-        ws.send(JSON.stringify({ type: 'joined', room: code, participants }));
+        const participants = rosterPayload(room).participants;
+        ws.send(JSON.stringify({ type: 'joined', room: code, selfId: ws.id, participants }));
         broadcast(room, rosterPayload(room), ws);   // tell existing members
         break;
       }
@@ -246,6 +253,49 @@ wss.on('connection', (ws) => {
         ws.lang = m.lang || ws.lang;
         const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
         if (room && room.has(ws)) broadcast(room, rosterPayload(room), null);
+        break;
+      }
+
+      case 'state': {
+        const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
+        if (!room || !room.has(ws)) return;
+        if (typeof m.hand === 'boolean') ws.hand = m.hand;
+        if (typeof m.voice === 'boolean') ws.voice = m.voice;
+        if (typeof m.video === 'boolean') ws.video = m.video;
+        broadcast(room, rosterPayload(room), null);
+        break;
+      }
+
+      case 'signal': {
+        const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
+        if (!room || !room.has(ws) || typeof m.to !== 'string') return;
+        if (!['offer','answer','ice','bye','meet'].includes(m.kind)) return;
+        const now = Date.now();
+        if (now - ws.signalWindowStart >= 60_000) {
+          ws.signalWindowStart = now;
+          ws.signalCount = 0;
+        }
+        if (++ws.signalCount > 120) return;
+        // A recipient must belong to this same room. Never trust 'from' from
+        // the client: bind sender identity to its authenticated socket ID.
+        const recipient = [...room].find(p => p.id === m.to);
+        if (recipient && recipient !== ws && recipient.readyState === WebSocket.OPEN) {
+          recipient.send(JSON.stringify({
+            type: 'signal', from: ws.id, kind: m.kind,
+            payload: m.payload || null
+          }));
+        }
+        break;
+      }
+
+      case 'chat': {
+        const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
+        if (!room || !room.has(ws) || typeof m.text !== 'string' || m.text.length > 4000) return;
+        broadcast(room, {
+          type: 'chat', fromId: ws.id, name: ws.name, srcLang: ws.lang,
+          text: m.text, translations: m.translations && typeof m.translations === 'object'
+            && !Array.isArray(m.translations) ? m.translations : {}
+        }, ws);
         break;
       }
 
