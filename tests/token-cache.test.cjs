@@ -80,3 +80,20 @@ test('rejected fetches do not permanently poison the shared promise', async () =
   assert.equal((await h.get()).token, 'back');
   assert.equal(h.calls.length, 3);
 });
+
+test('all three UI entry points use the same token manager', () => {
+  const index = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const meet = fs.readFileSync(path.join(__dirname, '..', 'cp-meet.js'), 'utf8');
+  assert.match(source, /window\.CPToken\s*=\s*\{\s*get:\s*cachedCpAzureToken\s*\}/);
+  assert.match(index, /async function getCpToken\(\)\s*\{\s*return window\.CPToken\.get\(\)/);
+  assert.match(meet, /async function azureCreds\(\)\s*\{[\s\S]*?return window\.CPToken\.get\(\)/);
+  assert.doesNotMatch(meet, /window\.fetch\s*=\s*enveloppe/);
+});
+
+test('index loads token manager before conference module and app setup', () => {
+  const index = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const remote = index.indexOf('<script src="cp-remote.js"></script>');
+  const meet = index.indexOf('<script src="cp-meet.js"></script>');
+  const listener = index.indexOf('CPRemote.on(');
+  assert.ok(remote > -1 && meet > remote && listener > meet);
+});
