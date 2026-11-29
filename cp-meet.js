@@ -432,6 +432,7 @@
         resolve();
       }
     }));
+    return ttsQueue; // Resolve only when single iOS-safe playback has finished.
   }
 
   // Prononce la traduction reçue, dans la langue d'écoute de cet appareil
@@ -961,8 +962,14 @@
     // Le troisième paramètre n'est plus nécessaire : le moteur obtient son
     // propre jeton. Le créole est géré par speakText (voie ElevenLabs).
     if (typeof window.speakCallTTS === 'function' && !window.speakCallTTS.__cpm) {
-      const patched = function (text, langCode) {
-        try { speakText(text, shortCode(langCode)); } catch (e) { console.warn('[cp-meet]', e); }
+      const patched = function (text, langCode, _creds, onDone) {
+        let pending;
+        try { pending = speakText(text, shortCode(langCode)); }
+        catch (e) { console.warn('[cp-meet]', e); }
+        Promise.resolve(pending).then(
+          () => { if (typeof onDone === 'function') onDone(); },
+          () => { if (typeof onDone === 'function') onDone(); }
+        );
       };
       patched.__cpm = true;
       window.speakCallTTS = patched;
