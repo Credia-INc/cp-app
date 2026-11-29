@@ -1349,6 +1349,7 @@ async function startListening(){
   if(typeof SpeechSDK !== 'undefined'){
     try{
       const tk = await getCpToken();
+      if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListening) return;
       const speechConfig = tk.isKey
         ? SpeechSDK.SpeechTranslationConfig.fromSubscription(tk.token, tk.region)
         : SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
@@ -1438,6 +1439,7 @@ async function startListeningB(){
   if(typeof SpeechSDK !== 'undefined'){
     try{
       const tk = await getCpToken();
+      if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListeningB) return;
       const speechConfig = tk.isKey
         ? SpeechSDK.SpeechTranslationConfig.fromSubscription(tk.token, tk.region)
         : SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
