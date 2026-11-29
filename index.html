@@ -1647,6 +1647,15 @@ function speakConf(text, code){
 let confRecognizer = null;
 let confActive = false;
 let confCurrentTargets = []; // tracks the effective recognition targets
+// Numeric, session-local performance diagnostics only: no audio or transcripts.
+const CONF_SEGMENTATION_SILENCE_MS = 650;
+const confPerf = { startAt: 0, firstPartialMs: null, firstFinalMs: null, lastAzureLatencyMs: null };
+window.LQConferenceDiagnostics = () => ({
+  segmentationMs: CONF_SEGMENTATION_SILENCE_MS,
+  firstPartialMs: confPerf.firstPartialMs,
+  firstFinalMs: confPerf.firstFinalMs,
+  lastAzureLatencyMs: confPerf.lastAzureLatencyMs
+});
 // Azure cannot be asked to translate directly into Haitian Creole ('ht').
 // Compute one deterministic target set so roster refreshes don't repeatedly
 // stop the microphone when a language is unsupported or over capacity.
@@ -1690,6 +1699,14 @@ async function startConference(options = {}){
     const cfg = SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
     window.__confTk = tk;
     cfg.speechRecognitionLanguage = LANG_SPEECH[confLang.name] || 'en-US';
+    // Experimental: shorten the silence before a final utterance (default
+    // segmentation can wait noticeably after each phrase). Must be field-tested
+    // for accidental cuts with real French, Creole-accented, and other speech.
+    if(SpeechSDK.PropertyId?.Speech_SegmentationSilenceTimeoutMs !== undefined &&
+       typeof cfg.setProperty === 'function') {
+      cfg.setProperty(SpeechSDK.PropertyId.Speech_SegmentationSilenceTimeoutMs,
+                      String(CONF_SEGMENTATION_SILENCE_MS));
+    }
     // Up to six supported Azure target languages; never mislabel French as Creole.
     const attendeeLangs = (CPRemote.peers || []).map(p => p.lang).filter(Boolean);
     const targets = confTargetSet(attendeeLangs, confLang.name);
@@ -1701,14 +1718,31 @@ async function startConference(options = {}){
     const activeConfRecognizer = confRecognizer;
 
     if(!options.preserveTranscript) document.getElementById('confTranscript').innerHTML = '';
+    confPerf.startAt = performance.now();
+    confPerf.firstPartialMs = null;
+    confPerf.firstFinalMs = null;
+    confPerf.lastAzureLatencyMs = null;
     highlightConfSpeaker(confLang.name);
 
     confRecognizer.recognizing = (s, e) => {
       if(confRecognizer !== activeConfRecognizer) return;
-      if(e.result.text) showConfInterim(e.result.text, e.result.translations, targets);
+      if(e.result.text){
+        if(confPerf.firstPartialMs === null)
+          confPerf.firstPartialMs = Math.round(performance.now() - confPerf.startAt);
+        showConfInterim(e.result.text, e.result.translations, targets);
+      }
     };
     confRecognizer.recognized = (s, e) => {
+      if(confRecognizer !== activeConfRecognizer) return;
       if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech && e.result.text){
+        if(confPerf.firstFinalMs === null)
+          confPerf.firstFinalMs = Math.round(performance.now() - confPerf.startAt);
+        try{
+          const property = SpeechSDK.PropertyId?.SpeechServiceResponse_RecognitionLatencyMs;
+          const ms = property === undefined ? null : Number(e.result.properties?.getProperty(property));
+          if(ms !== null && Number.isFinite(ms) && ms >= 0)
+            confPerf.lastAzureLatencyMs = ms;
+        }catch(_){}
         addLiveConfLine(e.result.text, e.result.translations, targets);
       }
     };
