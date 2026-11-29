@@ -216,7 +216,15 @@
       state.onEvent('error', { error: error.message });
       throw error;
     }
-    const creds = await getAzureToken();
+    let creds;
+    try { creds = await getAzureToken(); }
+    catch(error) {
+      if(session === state.speechSession) {
+        state.speakingRequested = false;
+        state.onEvent('error', { error: error.message });
+      }
+      throw error;
+    }
     if(!state.speakingRequested || session !== state.speechSession) return;
     const cfg = makeSpeechTranslationConfig(creds);
     cfg.speechRecognitionLanguage = state.mySpeechLang;
@@ -268,7 +276,21 @@
       }));
     };
 
-    rec.startContinuousRecognitionAsync();
+    rec.canceled = (_sender, event) => {
+      if(rec !== state.recognizer || session !== state.speechSession) return;
+      if(event?.reason === SpeechSDK.CancellationReason.Error) {
+        stopSpeaking();
+        state.onEvent('error', { error: 'Speech recognition stopped unexpectedly' });
+      }
+    };
+    rec.startContinuousRecognitionAsync(
+      () => {},
+      error => {
+        if(rec !== state.recognizer || session !== state.speechSession) return;
+        stopSpeaking();
+        state.onEvent('error', { error: String(error || 'Speech recognition could not start') });
+      }
+    );
   }
 
   function stopSpeaking(preserveRequest = false) {
