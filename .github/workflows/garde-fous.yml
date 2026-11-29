@@ -43,10 +43,10 @@ jobs:
       - name: Vérification de sécurité — jetons Azure
         run: node --test tests/token-guard.test.cjs
 
-      - name: Cache Azure WP-1
+      - name: Régression — cache du jeton Azure
         run: node --test tests/token-cache.test.cjs
 
-      - name: WebSocket — isolation des salles
+      - name: Régression — isolation des salles WebSocket
         run: node --test tests/ws-room-isolation.test.cjs
 
       - name: Two-Way — passage automatique
