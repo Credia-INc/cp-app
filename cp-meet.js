@@ -1701,6 +1701,7 @@
       onSignal(data);
     } else if (type === 'closed') {
       recordSessionEnd();
+      stopVoice();
       stopCam();
       document.getElementById('cpmFab').classList.remove('on');
       toggle(false);
@@ -1796,15 +1797,19 @@
     const _startStream = R.startAudioStream;
     if (typeof _startStream === 'function') {
       R.startAudioStream = function () {
-        startVoice().then(ok => {
+        return startVoice().then(ok => {
           if (!ok) {
-            console.warn('[cp-meet] repli sur l\'ancien transport');
+            console.warn('[cp-meet] WebRTC original voice unavailable; trying legacy transport');
             try { _startStream.call(R); } catch (e) {}
           }
+          return ok;
+        }).catch(e => {
+          console.warn('[cp-meet] original voice startup failed', e);
+          return false;
         });
       };
     }
-    const _stopStream = R.stopAudioStream;
+        const _stopStream = R.stopAudioStream;
     if (typeof _stopStream === 'function') {
       R.stopAudioStream = function () {
         stopVoice();
