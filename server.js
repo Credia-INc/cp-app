@@ -13,6 +13,7 @@ const express = require('express');
 const { WebSocketServer, WebSocket } = require('ws');
 const http    = require('http');
 const https   = require('https');
+const { randomInt } = require('crypto');
 
 const app    = express();
 const server = http.createServer(app);
@@ -144,7 +145,7 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function makeRoomCode() {
   let code = '';
   for (let i = 0; i < 4; i++) {
-    code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+    code += CODE_CHARS[randomInt(CODE_CHARS.length)];
   }
   return rooms.has(code) ? makeRoomCode() : code;
 }
@@ -165,19 +166,37 @@ function rosterPayload(room) {
   };
 }
 
-const wss = new WebSocketServer({ server, path: '/ws' });
+// A connection must belong to at most one room, even if it reuses its socket.
+function leaveRoom(ws) {
+  const previous = ws.currentRoom;
+  ws.currentRoom = null;
+  if (!previous) return;
+  const room = rooms.get(previous);
+  if (!room) return;
+  room.delete(ws);
+  if (room.size === 0) rooms.delete(previous);
+  else broadcast(room, rosterPayload(room), null);
+}
+
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 1024 * 1024 });
 
 wss.on('connection', (ws) => {
   ws.name        = 'Guest';
   ws.lang        = 'en';
   ws.currentRoom = null;
+  // Rate-limit room lookup attempts per connection. This is only a first
+  // defense; distributed attempts across sockets need gateway/IP throttling.
+  ws.joinWindowStart = Date.now();
+  ws.joinAttempts = 0;
 
   ws.on('message', (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return;
 
     switch (m.type) {
       case 'create': {
+        leaveRoom(ws);
         const code = makeRoomCode();
         ws.name        = m.name || 'Guest';
         ws.lang        = m.lang || 'en';
@@ -193,12 +212,26 @@ wss.on('connection', (ws) => {
       }
 
       case 'join': {
-        const code = (m.room || '').toUpperCase().trim();
+        const now = Date.now();
+        if (now - ws.joinWindowStart >= 60_000) {
+          ws.joinWindowStart = now;
+          ws.joinAttempts = 0;
+        }
+        if (++ws.joinAttempts > 8) {
+          ws.send(JSON.stringify({ type: 'error', error: 'Too many join attempts' }));
+          return;
+        }
+        const code = typeof m.room === 'string' ? m.room.toUpperCase().trim() : '';
+        if (!/^[A-Z2-9]{4}$/.test(code)) {
+          ws.send(JSON.stringify({ type: 'error', error: 'Room not found' }));
+          return;
+        }
         const room = rooms.get(code);
         if (!room) {
           ws.send(JSON.stringify({ type: 'error', error: 'Room not found' }));
           return;
         }
+        leaveRoom(ws);
         ws.name        = m.name || 'Guest';
         ws.lang        = m.lang || 'en';
         ws.currentRoom = code;
@@ -212,7 +245,7 @@ wss.on('connection', (ws) => {
       case 'lang': {
         ws.lang = m.lang || ws.lang;
         const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
-        if (room) broadcast(room, rosterPayload(room), null);
+        if (room && room.has(ws)) broadcast(room, rosterPayload(room), null);
         break;
       }
 
@@ -220,7 +253,7 @@ wss.on('connection', (ws) => {
       case 'partial_utterance':
       case 'audio_chunk': {
         const room = ws.currentRoom ? rooms.get(ws.currentRoom) : null;
-        if (room) broadcast(room, m, ws);   // relay to everyone else in the room
+        if (room && room.has(ws)) broadcast(room, m, ws);   // members only
         break;
       }
 
@@ -229,17 +262,7 @@ wss.on('connection', (ws) => {
     }
   });
 
-  ws.on('close', () => {
-    if (!ws.currentRoom) return;
-    const room = rooms.get(ws.currentRoom);
-    if (!room) return;
-    room.delete(ws);
-    if (room.size === 0) {
-      rooms.delete(ws.currentRoom);
-    } else {
-      broadcast(room, rosterPayload(room), null);
-    }
-  });
+  ws.on('close', () => leaveRoom(ws));
 
   ws.on('error', (err) => console.warn('[ws error]', err.message));
 });
