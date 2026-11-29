@@ -1653,7 +1653,11 @@ let confCurrentTargets = []; // tracks the effective recognition targets
 function confTargetSet(attendeeCodes, speakerName) {
   const speakerCode = LANG_TRANS[speakerName];
   const supported = new Set(Object.values(LANG_TRANS).filter(code => code !== 'ht'));
-  const desired = [...(attendeeCodes || []), ...CONF_TARGETS.map(name => LANG_TRANS[name])];
+  // Sorting makes target selection immune to harmless roster reordering.
+  const attendees = [...new Set((attendeeCodes || []).filter(code =>
+    supported.has(code) && code !== speakerCode))].sort();
+  const fallback = CONF_TARGETS.map(name => LANG_TRANS[name]);
+  const desired = [...attendees, ...fallback];
   return [...new Set(desired.filter(code => supported.has(code) && code !== speakerCode))].slice(0, 6);
 }
 function confTargetsChanged(attendeeCodes) {
