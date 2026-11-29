@@ -109,3 +109,17 @@ test('disconnect cleans roster and room membership', () => {
   host.say({ type: 'audio_chunk', data: 'AA==' });
   assert.equal(guest.messages.filter(m => m.type === 'audio_chunk').length, 0);
 });
+
+test('malformed or non-object messages are ignored without dropping the room', () => {
+  const { socket } = start();
+  const host = socket(), guest = socket();
+  const room = create(host, 'Host');
+  guest.say({ type: 'join', room, name: 'Guest' });
+  guest.emit('message', 'null');
+  guest.emit('message', '[]');
+  guest.emit('message', 'not-json');
+  guest.say({ type: 'join', room: { malformed: true }, name: 'Guest' });
+  assert.equal(last(guest, 'error').error, 'Room not found');
+  host.say({ type: 'utterance', original: 'still secure' });
+  assert.equal(guest.messages.filter(m => m.original === 'still secure').length, 1);
+});
