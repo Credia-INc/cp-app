@@ -46,6 +46,10 @@
     mySpeechLang: 'en-US',
     peers: [],
     recognizer: null,
+    targetCodes: [],
+    speechSession: 0,
+    restartTimer: null,
+    speakingRequested: false,
     ttsQueue: Promise.resolve(),
     ttsEnabled: true,
     onEvent: () => {},
@@ -104,6 +108,35 @@
       : SpeechSDK.SpeechConfig.fromAuthorizationToken(token, region);
   }
 
+  // Deterministic Azure target selection: support only known translation
+  // outputs, avoid roster-order changes, and never substitute French for Kreyol.
+  const AZURE_TARGETS = new Set([
+    'en', 'fr', 'es', 'pt', 'de', 'ru', 'it', 'ja',
+    'ko', 'ar', 'hi', 'nl', 'pl', 'sv', 'tr', 'sw', 'el', 'vi', 'zh-Hans'
+  ]);
+  function remoteTargetCodes() {
+    const requested = [...new Set(state.peers.map(p => p.lang).filter(code =>
+      AZURE_TARGETS.has(code) && code !== state.myLang))].sort();
+    const fallback = ['en', 'fr', 'es', 'pt', 'de', 'ru']
+      .filter(code => code !== state.myLang);
+    return [...new Set([...requested, ...fallback])].slice(0, 6);
+  }
+  function remoteTargetsChanged() {
+    const next = remoteTargetCodes();
+    return next.length !== state.targetCodes.length ||
+      next.some((code, i) => code !== state.targetCodes[i]);
+  }
+  function restartRemoteSpeaking() {
+    if (!state.speakingRequested || !remoteTargetsChanged()) return;
+    if (state.restartTimer !== null) clearTimeout(state.restartTimer);
+    state.restartTimer = setTimeout(() => {
+      state.restartTimer = null;
+      if (!state.speakingRequested || !remoteTargetsChanged()) return;
+      stopSpeaking(true);
+      startSpeaking().catch(error => state.onEvent('error', { error: error.message }));
+    }, 300);
+  }
+
   // ── WebSocket connection ─────────────────────────────────────────
   function connect(action, opts = {}) {
     return new Promise((resolve, reject) => {
@@ -131,19 +164,11 @@
           state.onEvent('joined', m);
           resolve(m);
         } else if (m.type === 'roster') {
-          const prevLangs = new Set(state.peers.map(p => p.lang));
           state.peers = m.participants.filter(p =>
             p.id ? p.id !== state.selfId : p.name !== state.myName);
           state.onEvent('roster', m);
-          // If a peer joined whose language isn't covered by the active recognizer,
-          // restart STT so translations include their language (simultaneous for all)
-          if (state.recognizer) {
-            const hasNewLang = state.peers.some(p => p.lang && !prevLangs.has(p.lang));
-            if (hasNewLang) {
-              stopSpeaking();
-              setTimeout(() => startSpeaking(), 500);
-            }
-          }
+          // Restart only if actual, supported Azure targets change.
+          restartRemoteSpeaking();
         } else if (m.type === 'utterance') {
           // Final translated utterance from any room participant
           state.onEvent('utterance', m);
@@ -165,6 +190,7 @@
       };
 
       ws.onclose = () => {
+        stopSpeaking();
         state.room = null;
         state.peers = [];
         state.selfId = null;
@@ -176,28 +202,27 @@
 
   // ── STT + translation → broadcast to room ───────────────────────
   async function startSpeaking() {
+    const session = ++state.speechSession;
+    state.speakingRequested = true;
+    if(state.restartTimer !== null) {
+      clearTimeout(state.restartTimer);
+      state.restartTimer = null;
+    }
     // Until a verified Creole STT/translation provider is integrated, do not
     // pretend that a French locale recognizes Kreyol.
     if (state.myLang === 'ht' || state.mySpeechLang === 'fr-HT') {
       const error = new Error('Haitian Creole microphone recognition is not yet available.');
+      state.speakingRequested = false;
       state.onEvent('error', { error: error.message });
       throw error;
     }
     const creds = await getAzureToken();
+    if(!state.speakingRequested || session !== state.speechSession) return;
     const cfg = makeSpeechTranslationConfig(creds);
     cfg.speechRecognitionLanguage = state.mySpeechLang;
 
-    const targets = [...new Set(state.peers.map(p => p.lang))].filter(l => l && l !== 'ht' && l !== state.myLang);
-    if (targets.length === 0) {
-      // No peers known yet — pre-target common languages so audio works
-      // as soon as someone joins (roster restart will refine this)
-      ['en', 'fr', 'es', 'pt', 'de', 'ru']
-        .filter(l => l !== state.myLang)
-        .slice(0, 5)
-        .forEach(l => targets.push(l));
-    }
-    // Azure allows max 6 target languages
-    if (targets.length > 6) targets.length = 6;
+    const targets = remoteTargetCodes();
+    state.targetCodes = [...targets];
     targets.forEach(l => cfg.addTargetLanguage(l));
 
     const audio = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
@@ -206,6 +231,7 @@
 
     // Interim results → instant preview for attendees
     rec.recognizing = (_s, e) => {
+      if(rec !== state.recognizer || session !== state.speechSession) return;
       const text = e.result.text;
       state.onEvent('partial', { text });
 
@@ -229,6 +255,7 @@
 
     // Final recognized sentence → broadcast with full translations
     rec.recognized = (_s, e) => {
+      if(rec !== state.recognizer || session !== state.speechSession) return;
       if (e.result.reason !== SpeechSDK.ResultReason.TranslatedSpeech || !e.result.text) return;
       const translations = {};
       targets.forEach(l => { translations[l] = e.result.translations.get(l); });
@@ -244,11 +271,20 @@
     rec.startContinuousRecognitionAsync();
   }
 
-  function stopSpeaking() {
-    state.recognizer?.stopContinuousRecognitionAsync(() => {
-      state.recognizer?.close();
-      state.recognizer = null;
-    });
+  function stopSpeaking(preserveRequest = false) {
+    ++state.speechSession;
+    if(!preserveRequest) state.speakingRequested = false;
+    if(state.restartTimer !== null) {
+      clearTimeout(state.restartTimer);
+      state.restartTimer = null;
+    }
+    const old = state.recognizer;
+    state.recognizer = null;
+    state.targetCodes = [];
+    if(old) {
+      try { old.stopContinuousRecognitionAsync(() => old.close()); }
+      catch(_) { try { old.close(); } catch(_) {} }
+    }
   }
 
   // ── Original voice streaming ─────────────────────────────────────
