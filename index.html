@@ -1018,7 +1018,7 @@ function updateTurnLabel(){
   if(!lbl) return;
   if(remoteMode){ lbl.textContent=''; return; }
   const lang = activeSpeaker === 'A' ? currentLangA : currentLangB;
-  lbl.textContent = `Speaker ${activeSpeaker} · ${lang.flag} ${lang.name} · Tap to speak`;
+  lbl.textContent = `Speaker ${activeSpeaker} · ${lang.flag} ${lang.name} · ${twoWayAutoRunning ? 'Listening automatically' : 'Tap to speak'}`;
 }
 
 function switchToSpeaker(who, sessionId){
@@ -1371,6 +1371,7 @@ async function startListening(){
 
       // Final result with translation + TTS playback — keep listening after each phrase
       azureRecognizer.recognized = (s, e) => {
+        if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListening) return;
         if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech){
           const original = e.result.text;
           const translated = e.result.translations.get(azureTargetLang);
@@ -1452,6 +1453,7 @@ async function startListeningB(){
         if(e.result.text) document.getElementById('origB').innerHTML = e.result.text + '<span class="cursor-blink"></span>';
       };
       azureRecognizerB.recognized = (s, e) => {
+        if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListeningB) return;
         if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech){
           const original = e.result.text;
           const translated = e.result.translations.get(azureTargetLang);
