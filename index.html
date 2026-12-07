@@ -1503,11 +1503,7 @@ function releaseTwoWayMic(){
 
 // ── BUG 1 : Two-Way auto — recognizer bilingue continu ───────────
 async function startTwoWayAuto(){
-  // Garde-fou créole : Azure ne fait pas la STT Haitian Creole
-  if(currentLangA.name === 'Haitian Creole' || currentLangB.name === 'Haitian Creole'){
-    alert('Haitian Creole speech recognition is not yet supported by Azure. Choose another language for the microphone side.');
-    return;
-  }
+  // Haitian Creole: Azure maps ht→fr for recognition (HF ASR endpoint handles full creole via /api/ht-asr)
   const btn = document.getElementById('micBtn');
   btn.classList.add('listening');
   document.getElementById('micLabel').textContent = 'Listening…';
