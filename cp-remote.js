@@ -40,16 +40,11 @@
   const state = {
     ws: null,
     room: null,
-    selfId: null,
     myName: 'Guest',
     myLang: 'en',
     mySpeechLang: 'en-US',
     peers: [],
     recognizer: null,
-    targetCodes: [],
-    speechSession: 0,
-    restartTimer: null,
-    speakingRequested: false,
     ttsQueue: Promise.resolve(),
     ttsEnabled: true,
     onEvent: () => {},
@@ -58,7 +53,7 @@
   // ── Azure token ──────────────────────────────────────────────────
   // Returns {token, region, isKey:false} — token is always served by the CP server.
   // Everyone shares the same Azure key via the server; no per-user key required.
-
+  // Token is cached for ~8 min (Azure tokens live ~10 min) to avoid one round-trip per phrase.
   let _tokenCache = { token: null, region: null, exp: 0 };
 
   async function getAzureToken() {
@@ -66,7 +61,7 @@
     if (_tokenCache.token && now < _tokenCache.exp) {
       return { token: _tokenCache.token, region: _tokenCache.region, isKey: false };
     }
-    // Fast path — serveur déjà réveillé
+    // Fast path — server already awake
     try {
       const ctrl = new AbortController();
       const tid = setTimeout(() => ctrl.abort(), 5000);
@@ -78,7 +73,8 @@
         return { ...j, isKey: false };
       }
     } catch (_) {}
-    // Serveur peut-être en réveil — nouvelle tentative, fenêtre 45 s
+
+    // Server may be waking (Render free tier sleeps after 15 min) — retry with 45s window
     try {
       const ctrl = new AbortController();
       const tid = setTimeout(() => ctrl.abort(), 45000);
@@ -90,11 +86,9 @@
         return { ...j, isKey: false };
       }
     } catch (_) {}
+
     throw new Error('Translation service unavailable. Please try again in a moment.');
   }
-
-  // Compatibility: cp-meet.js obtains tokens through the Remote Call manager.
-  window.CPToken = { get: getAzureToken };
 
   function makeSpeechTranslationConfig({ token, region, isKey }) {
     return isKey
@@ -106,35 +100,6 @@
     return isKey
       ? SpeechSDK.SpeechConfig.fromSubscription(token, region)
       : SpeechSDK.SpeechConfig.fromAuthorizationToken(token, region);
-  }
-
-  // Deterministic Azure target selection: support only known translation
-  // outputs, avoid roster-order changes, and never substitute French for Kreyol.
-  const AZURE_TARGETS = new Set([
-    'en', 'fr', 'es', 'pt', 'de', 'ru', 'it', 'ja',
-    'ko', 'ar', 'hi', 'nl', 'pl', 'sv', 'tr', 'sw', 'el', 'vi', 'zh-Hans'
-  ]);
-  function remoteTargetCodes() {
-    const requested = [...new Set(state.peers.map(p => p.lang).filter(code =>
-      AZURE_TARGETS.has(code) && code !== state.myLang))].sort();
-    const fallback = ['en', 'fr', 'es', 'pt', 'de', 'ru']
-      .filter(code => code !== state.myLang);
-    return [...new Set([...requested, ...fallback])].slice(0, 6);
-  }
-  function remoteTargetsChanged() {
-    const next = remoteTargetCodes();
-    return next.length !== state.targetCodes.length ||
-      next.some((code, i) => code !== state.targetCodes[i]);
-  }
-  function restartRemoteSpeaking() {
-    if (!state.speakingRequested || !remoteTargetsChanged()) return;
-    if (state.restartTimer !== null) clearTimeout(state.restartTimer);
-    state.restartTimer = setTimeout(() => {
-      state.restartTimer = null;
-      if (!state.speakingRequested || !remoteTargetsChanged()) return;
-      stopSpeaking(true);
-      startSpeaking().catch(error => state.onEvent('error', { error: error.message }));
-    }, 300);
   }
 
   // ── WebSocket connection ─────────────────────────────────────────
@@ -158,17 +123,22 @@
 
         if (m.type === 'joined') {
           state.room = m.room;
-          state.selfId = m.selfId || null;
-          state.peers = m.participants.filter(p =>
-            p.id ? p.id !== state.selfId : p.name !== state.myName);
+          state.peers = m.participants.filter(p => p.name !== state.myName);
           state.onEvent('joined', m);
           resolve(m);
         } else if (m.type === 'roster') {
-          state.peers = m.participants.filter(p =>
-            p.id ? p.id !== state.selfId : p.name !== state.myName);
+          const prevLangs = new Set(state.peers.map(p => p.lang));
+          state.peers = m.participants.filter(p => p.name !== state.myName);
           state.onEvent('roster', m);
-          // Restart only if actual, supported Azure targets change.
-          restartRemoteSpeaking();
+          // If a peer joined whose language isn't covered by the active recognizer,
+          // restart STT so translations include their language (simultaneous for all)
+          if (state.recognizer) {
+            const hasNewLang = state.peers.some(p => p.lang && !prevLangs.has(p.lang));
+            if (hasNewLang) {
+              stopSpeaking();
+              setTimeout(() => startSpeaking(), 500);
+            }
+          }
         } else if (m.type === 'utterance') {
           // Final translated utterance from any room participant
           state.onEvent('utterance', m);
@@ -179,58 +149,34 @@
         } else if (m.type === 'audio_chunk') {
           // Raw audio from the speaker for original voice playback
           state.onEvent('audio_chunk', m);
-        } else if (m.type === 'signal' || m.type === 'chat') {
-          // WebRTC SDP/ICE signaling and translated chat: sender identity
-          // is stamped by server and must be scoped to the same room.
-          state.onEvent(m.type, m);
         } else if (m.type === 'error') {
           state.onEvent('error', m);
           reject(new Error(m.error));
         }
       };
 
-      ws.onclose = () => {
-        stopSpeaking();
-        state.room = null;
-        state.peers = [];
-        state.selfId = null;
-        state.onEvent('closed', {});
-      };
+      ws.onclose = () => state.onEvent('closed', {});
       ws.onerror = () => reject(new Error('Cannot connect to Loquivox conference server'));
     });
   }
 
   // ── STT + translation → broadcast to room ───────────────────────
   async function startSpeaking() {
-    const session = ++state.speechSession;
-    state.speakingRequested = true;
-    if(state.restartTimer !== null) {
-      clearTimeout(state.restartTimer);
-      state.restartTimer = null;
-    }
-    // Until a verified Creole STT/translation provider is integrated, do not
-    // pretend that a French locale recognizes Kreyol.
-    if (state.myLang === 'ht' || state.mySpeechLang === 'fr-HT') {
-      const error = new Error('Haitian Creole microphone recognition is not yet available.');
-      state.speakingRequested = false;
-      state.onEvent('error', { error: error.message });
-      throw error;
-    }
-    let creds;
-    try { creds = await getAzureToken(); }
-    catch(error) {
-      if(session === state.speechSession) {
-        state.speakingRequested = false;
-        state.onEvent('error', { error: error.message });
-      }
-      throw error;
-    }
-    if(!state.speakingRequested || session !== state.speechSession) return;
+    const creds = await getAzureToken();
     const cfg = makeSpeechTranslationConfig(creds);
     cfg.speechRecognitionLanguage = state.mySpeechLang;
 
-    const targets = remoteTargetCodes();
-    state.targetCodes = [...targets];
+    const targets = [...new Set(state.peers.map(p => p.lang))].filter(l => l && l !== state.myLang);
+    if (targets.length === 0) {
+      // No peers known yet — pre-target common languages so audio works
+      // as soon as someone joins (roster restart will refine this)
+      ['en', 'fr', 'es', 'pt', 'ht', 'de']
+        .filter(l => l !== state.myLang)
+        .slice(0, 5)
+        .forEach(l => targets.push(l));
+    }
+    // Azure allows max 6 target languages
+    if (targets.length > 6) targets.length = 6;
     targets.forEach(l => cfg.addTargetLanguage(l));
 
     const audio = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
@@ -239,7 +185,6 @@
 
     // Interim results → instant preview for attendees
     rec.recognizing = (_s, e) => {
-      if(rec !== state.recognizer || session !== state.speechSession) return;
       const text = e.result.text;
       state.onEvent('partial', { text });
 
@@ -263,7 +208,6 @@
 
     // Final recognized sentence → broadcast with full translations
     rec.recognized = (_s, e) => {
-      if(rec !== state.recognizer || session !== state.speechSession) return;
       if (e.result.reason !== SpeechSDK.ResultReason.TranslatedSpeech || !e.result.text) return;
       const translations = {};
       targets.forEach(l => { translations[l] = e.result.translations.get(l); });
@@ -276,37 +220,14 @@
       }));
     };
 
-    rec.canceled = (_sender, event) => {
-      if(rec !== state.recognizer || session !== state.speechSession) return;
-      if(event?.reason === SpeechSDK.CancellationReason.Error) {
-        stopSpeaking();
-        state.onEvent('error', { error: 'Speech recognition stopped unexpectedly' });
-      }
-    };
-    rec.startContinuousRecognitionAsync(
-      () => {},
-      error => {
-        if(rec !== state.recognizer || session !== state.speechSession) return;
-        stopSpeaking();
-        state.onEvent('error', { error: String(error || 'Speech recognition could not start') });
-      }
-    );
+    rec.startContinuousRecognitionAsync();
   }
 
-  function stopSpeaking(preserveRequest = false) {
-    ++state.speechSession;
-    if(!preserveRequest) state.speakingRequested = false;
-    if(state.restartTimer !== null) {
-      clearTimeout(state.restartTimer);
-      state.restartTimer = null;
-    }
-    const old = state.recognizer;
-    state.recognizer = null;
-    state.targetCodes = [];
-    if(old) {
-      try { old.stopContinuousRecognitionAsync(() => old.close()); }
-      catch(_) { try { old.close(); } catch(_) {} }
-    }
+  function stopSpeaking() {
+    state.recognizer?.stopContinuousRecognitionAsync(() => {
+      state.recognizer?.close();
+      state.recognizer = null;
+    });
   }
 
   // ── Original voice streaming ─────────────────────────────────────
@@ -400,7 +321,7 @@
   const HT_TTS_URL = 'https://cp-app-rho.vercel.app/api/ht-tts';
 
   const TTS_VOICES = {
-    fr: 'fr-CA-JeanNeural',     en: 'en-US-GuyNeural',
+    fr: 'fr-FR-VivienneMultilingualNeural', en: 'en-US-GuyNeural',
     es: 'es-MX-JorgeNeural',   de: 'de-DE-ConradNeural',
     pt: 'pt-BR-AntonioNeural',  ar: 'ar-SA-HamedNeural',
     zh: 'zh-CN-YunxiNeural',    ja: 'ja-JP-KeitaNeural',
@@ -409,7 +330,7 @@
     nl: 'nl-NL-MaartenNeural',  pl: 'pl-PL-MarekNeural',
     sv: 'sv-SE-MattiasNeural',  tr: 'tr-TR-AhmetNeural',
     sw: 'sw-KE-RafikiNeural',   el: 'el-GR-NestorasNeural',
-    vi: 'vi-VN-NamMinhNeural',
+    vi: 'vi-VN-NamMinhNeural',  ht: 'fr-FR-VivienneMultilingualNeural',
   };
 
   function speakTranslation(m) {
@@ -421,27 +342,6 @@
     state.ttsQueue = state.ttsQueue.then(() => new Promise(async (resolve) => {
       try {
         const ctx = getAudioCtx(); // always use pre-unlocked AudioContext
-          if (state.myLang === 'ht') {
-            // Never pronounce Haitian Creole using a French Azure voice.
-            const r = await fetch(HT_TTS_URL, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text }),
-            });
-            if (!r.ok) {
-              console.warn('[CPRemote] Haitian Creole audio unavailable:', r.status);
-              resolve();
-              return;
-            }
-            const data = await r.arrayBuffer();
-            const decoded = await ctx.decodeAudioData(data.slice(0));
-            const src = ctx.createBufferSource();
-            src.buffer = decoded;
-            src.connect(ctx.destination);
-            src.onended = resolve;
-            src.start(0);
-            return;
-          }
           // Azure TTS REST API — bypass SDK's internal AudioContext (which starts suspended)
           const creds = await getAzureToken();
           const voice = TTS_VOICES[state.myLang] || 'en-US-GuyNeural';
@@ -494,7 +394,6 @@
     sendRaw:         (obj) => state.ws?.send(JSON.stringify(obj)),
     get room()       { return state.room; },
     get peers()      { return state.peers; },
-    get selfId()     { return state.selfId; },
   };
 
   function mapOpts(o = {}) {
