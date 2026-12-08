@@ -994,6 +994,8 @@ let obStep = 0;
 let azureRecognizer = null;
 let azureRecognizerB = null;
 let isListeningB = false;
+let htRecorder = null;   // MediaRecorder for HT speaker A
+let htRecorderB = null;  // MediaRecorder for HT speaker B
 // Two-Way auto (BUG 1-5)
 let twoWayRec = null;
 let twoWayRunning = false;
@@ -1357,6 +1359,46 @@ async function startListening(){
   document.getElementById('transA').textContent='';
   animateWave(true);
 
+  // ── Haitian Creole speaker A: MediaRecorder → /api/ht-asr → /api/ht-mt ──
+  if (currentLangA.name === 'Haitian Creole') {
+    const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const chunks = [];
+    htRecorder = new MediaRecorder(stream, { mimeType });
+    htRecorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
+    htRecorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      htRecorder = null;
+      const blob = new Blob(chunks, { type: mimeType });
+      const ab = await blob.arrayBuffer();
+      try {
+        document.getElementById('origA').textContent = '⏳ Transcribing…';
+        const asrRes = await fetch('/api/ht-asr', {
+          method: 'POST', headers: { 'Content-Type': mimeType }, body: ab,
+        });
+        const asrData = await asrRes.json();
+        const transcript = asrData.text || (Array.isArray(asrData) ? asrData[0]?.text : '') || '';
+        document.getElementById('origA').textContent = transcript || '[No speech detected]';
+        if (transcript) {
+          typeText('transA', '⏳ Translating…');
+          const mtRes = await fetch('/api/ht-mt', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ inputs: transcript }),
+          });
+          const mtData = await mtRes.json();
+          const translation = mtData.translation_text || '';
+          typeText('transA', translation || '[Translation unavailable]');
+          if (translation) {
+            const tk = await getCpToken();
+            speakCallTTS(translation, LANG_TRANS[currentLangB.name] || 'en', tk, () => switchToSpeaker('B'));
+          }
+        }
+      } catch(e) { console.warn('[HT-ASR]', e); document.getElementById('origA').textContent = '[ASR error]'; }
+    };
+    htRecorder.start();
+    return;
+  }
+
   // ── Try Azure Speech Translation SDK (jeton via serveur CP) ──
   if(typeof SpeechSDK !== 'undefined'){
     try{
@@ -1417,6 +1459,7 @@ async function startListening(){
 
 function stopListening(){
   isListening=false;
+  if(htRecorder){ try{ htRecorder.stop(); }catch(e){ htRecorder=null; } }
   if(azureRecognizer){
     try{ azureRecognizer.stopContinuousRecognitionAsync(()=>{ azureRecognizer.close(); azureRecognizer=null; }); }
     catch(e){ azureRecognizer=null; }
@@ -1443,6 +1486,46 @@ async function startListeningB(){
   document.getElementById('origB').textContent='';
   document.getElementById('transB').textContent='';
   animateWave(true);
+
+  // ── Haitian Creole speaker B: MediaRecorder → /api/ht-asr → /api/ht-mt ──
+  if (currentLangB.name === 'Haitian Creole') {
+    const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const chunks = [];
+    htRecorderB = new MediaRecorder(stream, { mimeType });
+    htRecorderB.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
+    htRecorderB.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      htRecorderB = null;
+      const blob = new Blob(chunks, { type: mimeType });
+      const ab = await blob.arrayBuffer();
+      try {
+        document.getElementById('origB').textContent = '⏳ Transcribing…';
+        const asrRes = await fetch('/api/ht-asr', {
+          method: 'POST', headers: { 'Content-Type': mimeType }, body: ab,
+        });
+        const asrData = await asrRes.json();
+        const transcript = asrData.text || (Array.isArray(asrData) ? asrData[0]?.text : '') || '';
+        document.getElementById('origB').textContent = transcript || '[No speech detected]';
+        if (transcript) {
+          typeText('transB', '⏳ Translating…');
+          const mtRes = await fetch('/api/ht-mt', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ inputs: transcript }),
+          });
+          const mtData = await mtRes.json();
+          const translation = mtData.translation_text || '';
+          typeText('transB', translation || '[Translation unavailable]');
+          if (translation) {
+            const tk = await getCpToken();
+            speakCallTTS(translation, LANG_TRANS[currentLangA.name] || 'en', tk, () => switchToSpeaker('A'));
+          }
+        }
+      } catch(e) { console.warn('[HT-ASR-B]', e); document.getElementById('origB').textContent = '[ASR error]'; }
+    };
+    htRecorderB.start();
+    return;
+  }
 
   if(typeof SpeechSDK !== 'undefined'){
     try{
@@ -1482,6 +1565,7 @@ async function startListeningB(){
 
 function stopListeningB(){
   isListeningB=false;
+  if(htRecorderB){ try{ htRecorderB.stop(); }catch(e){ htRecorderB=null; } }
   if(azureRecognizerB){
     try{ azureRecognizerB.stopContinuousRecognitionAsync(()=>{ azureRecognizerB.close(); azureRecognizerB=null; }); }
     catch(e){ azureRecognizerB=null; }
@@ -1652,6 +1736,30 @@ const CALL_VOICES = {
 async function speakCallTTS(text, langCode, creds, onDone) {
   if (!callTtsEnabled || !text) { if(onDone) onDone(); return; }
   const ctx = getRCAudioCtx();
+
+  // ── Haitian Creole: ElevenLabs personal voice (Wisnique — Kreyòl) ──
+  if (langCode === 'ht') {
+    try {
+      const r = await fetch('/api/voice-tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      if (r.ok) {
+        const buf = await r.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(buf.slice(0));
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(ctx.destination);
+        src.onended = () => { if(onDone) onDone(); };
+        if(ctx.state === 'suspended') await ctx.resume();
+        src.start(0);
+        return;
+      }
+    } catch(e) { console.warn('[TTS/ElevenLabs]', e); }
+    if(onDone) onDone();
+    return;
+  }
 
   try {
     const voice = CALL_VOICES[langCode] || 'en-US-GuyNeural';
