@@ -751,8 +751,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
   <div class="settings-section">
     <div class="settings-row">
       <div class="s-icon" style="background:rgba(34,197,94,0.12);">🔴</div>
-      <div class="s-info"><strong>Keep Original Voice</strong><span>Coming in v0.3 — voice preservation</span></div>
-      <button class="toggle" style="opacity:.5;pointer-events:none;"></button>
+      <div class="s-info"><strong>Personal Voice</strong><span>Speak translations in Dr. Panier's cloned voice</span></div>
+      <button class="toggle" id="personalVoiceToggle" onclick="togglePersonalVoice(this)"></button>
     </div>
     <div class="settings-row">
       <div class="s-icon" style="background:rgba(124,92,252,0.12);">🔕</div>
@@ -944,7 +944,7 @@ async function _refreshAzureToken(){
     if(!r.ok) return;
     const j = await r.json();
     _cpTokenCache = { token:j.token, region:j.region, exp: Date.now() + 8*60*1000 };
-    [twoWayRec, confRecognizer].forEach(rec=>{
+    [twoWayRec, confRecognizer, ambientRecognizer].forEach(rec=>{
       if(rec && 'authorizationToken' in rec){ try{ rec.authorizationToken = j.token; }catch(_){} }
     });
   }catch(_){}
@@ -994,6 +994,27 @@ let obStep = 0;
 let azureRecognizer = null;
 let azureRecognizerB = null;
 let isListeningB = false;
+// Personal (cloned) voice via ElevenLabs — routed through /api/voice-tts
+const PERSONAL_VOICE_ID = '0BjpGLzyNqS3NCBg9ELs';
+let keepOriginalVoice = false;
+try{ keepOriginalVoice = localStorage.getItem('lq_personalVoice') === '1'; }catch(_){}
+// Per-speaker cloned voices (optional). Dr Panier hardcoded on side A for now;
+// enrolled voices can be stored in localStorage 'lq_speakerVoices' as {"A":"id","B":"id"}.
+function speakerVoiceId(side){
+  let stored = {};
+  try{ stored = JSON.parse(localStorage.getItem('lq_speakerVoices') || '{}'); }catch(_){}
+  if(stored[side]) return stored[side];
+  return side === 'A' ? PERSONAL_VOICE_ID : null; // null → standard Azure voice
+}
+function togglePersonalVoice(el){
+  keepOriginalVoice = !keepOriginalVoice;
+  try{ localStorage.setItem('lq_personalVoice', keepOriginalVoice ? '1' : '0'); }catch(_){}
+  if(el) el.classList.toggle('on', keepOriginalVoice);
+}
+window.addEventListener('DOMContentLoaded', ()=>{
+  const t = document.getElementById('personalVoiceToggle');
+  if(t) t.classList.toggle('on', keepOriginalVoice);
+});
 let htRecorder = null;   // MediaRecorder for HT speaker A
 let htRecorderB = null;  // MediaRecorder for HT speaker B
 // Two-Way auto (BUG 1-5)
@@ -1390,7 +1411,7 @@ async function startListening(){
           typeText('transA', translation || '[Translation unavailable]');
           if (translation) {
             const tk = await getCpToken();
-            speakCallTTS(translation, LANG_TRANS[currentLangB.name] || 'en', tk, () => switchToSpeaker('B'));
+            speakCallTTS(translation, LANG_TRANS[currentLangB.name] || 'en', tk, () => switchToSpeaker('B'), speakerVoiceId('A'));
           }
         }
       } catch(e) { console.warn('[HT-ASR]', e); document.getElementById('origA').textContent = '[ASR error]'; }
@@ -1432,7 +1453,7 @@ async function startListening(){
           typeText('transA', translated || '[Translation unavailable]');
           // Stop A's mic, play TTS for B, then switch turn to B
           stopListening();
-          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('B'));
+          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('B'), speakerVoiceId('A'));
         }
       };
 
@@ -1518,7 +1539,7 @@ async function startListeningB(){
           typeText('transB', translation || '[Translation unavailable]');
           if (translation) {
             const tk = await getCpToken();
-            speakCallTTS(translation, LANG_TRANS[currentLangA.name] || 'en', tk, () => switchToSpeaker('A'));
+            speakCallTTS(translation, LANG_TRANS[currentLangA.name] || 'en', tk, () => switchToSpeaker('A'), speakerVoiceId('B'));
           }
         }
       } catch(e) { console.warn('[HT-ASR-B]', e); document.getElementById('origB').textContent = '[ASR error]'; }
@@ -1552,7 +1573,7 @@ async function startListeningB(){
           typeText('transB', translated || '[Translation unavailable]');
           // Stop B's mic, play TTS for A, then switch turn back to A
           stopListeningB();
-          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('A'));
+          speakCallTTS(translated || '', targetLang, tk, () => switchToSpeaker('A'), speakerVoiceId('B'));
         }
       };
       azureRecognizerB.canceled = (s, e) => {
@@ -1647,7 +1668,7 @@ async function startTwoWayAuto(){
       const translated = e.result.translations.get(tgt) || '';
       document.getElementById('orig'+sideOrig).textContent = original;
       typeText('trans'+sideTrans, translated || '[Translation unavailable]');
-      speakCallTTS(translated, tgtFull, tk);
+      speakCallTTS(translated, tgtFull, tk, null, speakerVoiceId(sideOrig));
     };
 
     twoWayRec.canceled = (s, e) => {
@@ -1733,17 +1754,18 @@ const CALL_VOICES = {
 
 // Speak the translated text via REST API + pre-unlocked AudioContext (cross-browser reliable)
 // onDone() is called when audio finishes (used to auto-switch speaker turn)
-async function speakCallTTS(text, langCode, creds, onDone) {
+async function speakCallTTS(text, langCode, creds, onDone, voiceId) {
   if (!callTtsEnabled || !text) { if(onDone) onDone(); return; }
   const ctx = getRCAudioCtx();
 
   // ── Haitian Creole: ElevenLabs personal voice (Wisnique — Kreyòl) ──
-  if (langCode === 'ht') {
+  // Voice preservation: play with the SPEAKER's cloned voice when they have one
+  if (langCode === 'ht' || (keepOriginalVoice && voiceId)) {
     try {
       const r = await fetch('/api/voice-tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify(voiceId ? { text, voice_id: voiceId } : { text }),
       });
       if (r.ok) {
         const buf = await r.arrayBuffer();
@@ -1757,8 +1779,8 @@ async function speakCallTTS(text, langCode, creds, onDone) {
         return;
       }
     } catch(e) { console.warn('[TTS/ElevenLabs]', e); }
-    if(onDone) onDone();
-    return;
+    if (langCode === 'ht') { if(onDone) onDone(); return; }
+    // personal voice failed for a non-HT language: fall through to standard Azure voice
   }
 
   try {
@@ -1855,6 +1877,8 @@ function selectLang(flag,name){
   if(remoteMode && pickingFor==='A'){
     CPRemote.setLanguage(LANG_TRANS[name]||'en', LANG_SPEECH[name]||'en-US');
   }
+  // BUG 4 : rebuild the bilingual recognizer with the new language pair if Two-Way is running
+  if(!remoteMode && twoWayRunning){ stopTwoWayAuto(); setTimeout(()=>startTwoWayAuto(), 350); }
 }
 
 // ── Conference (LIVE — real Azure multi-target translation) ──
@@ -2548,6 +2572,7 @@ window.selectLang = function(flag, name) {
       document.getElementById('ambientTgtName').textContent = name;
     }
     ambientPickingFor = null;
+    if (ambientActive) { stopAmbient(); setTimeout(() => startAmbient(), 400); }
     document.getElementById('langModal').classList.remove('open');
     return;
   }
@@ -2803,6 +2828,7 @@ function shareLnNumber() {
    AMBIENT AI INTERPRETER
 ───────────────────────────────────────────────────── */
 let ambientRecognizer = null;
+let _ambTokRefresh = null;
 let ambientActive = false;
 let ambientSrc = { flag: '🇺🇸', name: 'English' };
 let ambientTgt = { flag: '🇫🇷', name: 'French' };
@@ -2856,6 +2882,8 @@ async function startAmbient() {
     ambientRecognizer.startContinuousRecognitionAsync(
       () => {
         ambientActive = true;
+        // Refresh Azure token every 4 min (tokens expire after ~10 min)
+        if(!_ambTokRefresh) _ambTokRefresh = setInterval(_refreshAzureToken, 4*60*1000);
         const ring = document.getElementById('ambientRing');
         ring.classList.add('active');
         document.getElementById('ambientIcon').textContent = '🎤';
@@ -2881,6 +2909,7 @@ async function startAmbient() {
 }
 
 function stopAmbient() {
+  if (_ambTokRefresh) { clearInterval(_ambTokRefresh); _ambTokRefresh = null; }
   if (ambientRecognizer) {
     ambientRecognizer.stopContinuousRecognitionAsync(() => {
       ambientRecognizer.close();
@@ -3204,8 +3233,8 @@ function stopAmbient() {
     </div>
     <div class="prem-row">
       <div class="prem-row-icon" style="background:rgba(245,158,11,0.12);">📴</div>
-      <div class="prem-row-info"><strong>Offline Mode</strong><span>Device-only processing</span></div>
-      <button class="toggle" onclick="alert('Offline mode — coming soon')"></button>
+      <div class="prem-row-info"><strong>Offline Mode</strong><span>Coming soon — requires on-device engine</span></div>
+      <button class="toggle" disabled style="opacity:.4;cursor:not-allowed;"></button>
     </div>
   </div>
 
