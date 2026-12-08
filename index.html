@@ -2829,6 +2829,8 @@ function shareLnNumber() {
 ───────────────────────────────────────────────────── */
 let ambientRecognizer = null;
 let _ambTokRefresh = null;
+let ambSpeaking = false;   // echo gating: true while TTS is playing
+let ambSpeakUntil = 0;
 let ambientActive = false;
 let ambientSrc = { flag: '🇺🇸', name: 'English' };
 let ambientTgt = { flag: '🇫🇷', name: 'French' };
@@ -2867,16 +2869,28 @@ async function startAmbient() {
     ambientRecognizer = new SpeechSDK.TranslationRecognizer(cfg, audio);
 
     ambientRecognizer.recognizing = (_s, e) => {
+      if (ambSpeaking || Date.now() < ambSpeakUntil) return; // echo gating
       document.getElementById('ambientPartial').textContent = e.result.text || '';
     };
 
     ambientRecognizer.recognized = (_s, e) => {
+      if (ambSpeaking || Date.now() < ambSpeakUntil) return; // ignore our own TTS picked up by the mic
       if (e.result.reason !== SpeechSDK.ResultReason.TranslatedSpeech || !e.result.text) return;
       const text = e.result.text;
-      const trans = e.result.translations.get(LANG_TRANS[ambientTgt.name] || 'fr') || '';
+      const tgtCode = LANG_TRANS[ambientTgt.name] || 'fr';
+      const trans = e.result.translations.get(tgtCode) || '';
       document.getElementById('ambientPartial').textContent = '';
       document.getElementById('ambientFinal').textContent = text;
       if (trans) document.getElementById('ambientTrans').textContent = ambientTgt.flag + ' ' + trans;
+      // Spoken output (off by default; enabled by the "Earbud Audio" toggle)
+      const spk = document.getElementById('ambientSpeakToggle');
+      if (trans && spk && spk.classList.contains('on')) {
+        ambSpeaking = true;
+        getCpToken().then(tk => speakCallTTS(trans, tgtCode, tk, () => {
+          ambSpeaking = false;
+          ambSpeakUntil = Date.now() + 800; // short tail so the speaker's decay isn't transcribed
+        }, null)).catch(() => { ambSpeaking = false; });
+      }
     };
 
     ambientRecognizer.startContinuousRecognitionAsync(
@@ -2909,6 +2923,7 @@ async function startAmbient() {
 }
 
 function stopAmbient() {
+  ambSpeaking = false; ambSpeakUntil = 0;
   if (_ambTokRefresh) { clearInterval(_ambTokRefresh); _ambTokRefresh = null; }
   if (ambientRecognizer) {
     ambientRecognizer.stopContinuousRecognitionAsync(() => {
@@ -3228,8 +3243,8 @@ function stopAmbient() {
     </div>
     <div class="prem-row">
       <div class="prem-row-icon" style="background:rgba(34,197,94,0.12);">🎧</div>
-      <div class="prem-row-info"><strong>Earbud Audio</strong><span>Route translation to earbuds</span></div>
-      <button class="toggle" onclick="this.classList.toggle('on')"></button>
+      <div class="prem-row-info"><strong>Spoken Translation</strong><span>Read the translation aloud (use earbuds to avoid echo)</span></div>
+      <button class="toggle" id="ambientSpeakToggle" onclick="this.classList.toggle('on')"></button>
     </div>
     <div class="prem-row">
       <div class="prem-row-icon" style="background:rgba(245,158,11,0.12);">📴</div>
