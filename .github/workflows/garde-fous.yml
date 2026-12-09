@@ -69,6 +69,8 @@ jobs:
 
       - name: Voix créole — aucune substitution française
         run: node --test tests/creole-tts.test.cjs
+      - name: ht-tts - origines CORS autorisees
+        run: node --test tests/ht-tts-cors.test.cjs
 
       - name: Conférence — stabilité et latence
         run: node --test tests/conference-targets.test.cjs
