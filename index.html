@@ -1404,7 +1404,7 @@ async function startListening(){
           typeText('transA', '⏳ Translating…');
           const mtRes = await fetch('/api/ht-mt', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ inputs: transcript }),
+            body: JSON.stringify({ inputs: transcript, to: LANG_TRANS[currentLangB.name] || 'en' }),
           });
           const mtData = await mtRes.json();
           const translation = mtData.translation_text || '';
@@ -1532,7 +1532,7 @@ async function startListeningB(){
           typeText('transB', '⏳ Translating…');
           const mtRes = await fetch('/api/ht-mt', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ inputs: transcript }),
+            body: JSON.stringify({ inputs: transcript, to: LANG_TRANS[currentLangA.name] || 'en' }),
           });
           const mtData = await mtRes.json();
           const translation = mtData.translation_text || '';
