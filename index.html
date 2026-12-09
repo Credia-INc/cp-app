@@ -1418,6 +1418,7 @@ async function startListening(){
       };
 
       azureRecognizer.canceled = (s, e) => {
+        if(azureRecognizer !== activeRecognizer || !isListening || sessionId !== twoWaySessionId) return;
         // Only act on actual errors, not normal end-of-speech pauses
         if(e.reason === SpeechSDK.CancellationReason.Error){
           failTwoWayRecognition(new Error('Azure speech recognition failed'), sessionId);
