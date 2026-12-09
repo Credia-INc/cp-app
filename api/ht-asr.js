@@ -23,6 +23,7 @@ export default async function handler(req, res) {
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks);
     const ct = req.headers['content-type'] || 'audio/webm';
+    if (body.length < 100) { res.status(400).json({ error: 'No audio received', bytes: body.length }); return; }
 
     if (openaiKey) {
       const ext = ct.includes('mp4') ? 'mp4' : ct.includes('wav') ? 'wav' : ct.includes('ogg') ? 'ogg' : 'webm';
@@ -40,8 +41,10 @@ export default async function handler(req, res) {
         res.status(200).json({ text: j.text || '' });
         return;
       }
+      const whisperErr = await r.text();
+      console.error('[ht-asr] Whisper failed', r.status, whisperErr.slice(0, 300));
       if (!(hfUrl && hfKey)) {
-        res.status(r.status).setHeader('Content-Type', 'application/json').send(await r.text());
+        res.status(r.status).json({ error: 'whisper_failed', status: r.status, detail: whisperErr.slice(0, 300) });
         return;
       }
       // else fall through to HF
@@ -52,9 +55,11 @@ export default async function handler(req, res) {
       headers: { 'Authorization': 'Bearer ' + hfKey, 'Content-Type': ct },
       body,
     });
+    const hfText = await r.text();
+    if (!r.ok) console.error('[ht-asr] HF failed', r.status, hfText.slice(0, 300));
     res.status(r.ok ? 200 : r.status)
        .setHeader('Content-Type', 'application/json')
-       .send(await r.text());
+       .send(r.ok ? hfText : JSON.stringify({ error: 'hf_failed', status: r.status, detail: hfText.slice(0, 300) }));
   } catch (e) {
     res.status(502).json({ error: e.message });
   }
