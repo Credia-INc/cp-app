@@ -1336,7 +1336,7 @@ function toggleMic(){
     }
     return;
   }
-  if(isListening || isListeningB){
+  if(twoWayAutoRunning || isListening || isListeningB){
     twoWayAutoRunning = false;
     ++twoWaySessionId;
     if(isListening) stopListening();
