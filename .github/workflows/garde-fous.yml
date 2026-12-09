@@ -52,6 +52,15 @@ jobs:
       - name: Two-Way — passage automatique
         run: node --test tests/twoway-handoff.test.cjs
 
+      - name: Two-Way — annulation du microphone
+        run: node --test tests/institutional-mic-cancel.test.cjs
+
+      - name: Fichiers essentiels présents
+        run: |
+          for f in index.html cp-meet.js cp-remote.js sw.js api/ht-tts.js api/ht-asr.js api/ht-mt.js; do
+            test -s "$f" || { echo "BLOQUANT — fichier absent ou vide : $f"; exit 1; }
+          done
+
       - name: Voix créole — aucune substitution française
         run: node --test tests/creole-tts.test.cjs
 
@@ -73,7 +82,7 @@ jobs:
       # fonctionnait.
       - name: cp-meet.js chargé par index.html
         run: |
-          if [ ! -f cp-meet.js ]; then echo "OK  (cp-meet.js absent du dépôt)"; exit 0; fi
+          if [ ! -s cp-meet.js ]; then echo "BLOQUANT — cp-meet.js absent ou vide"; exit 1; fi
           if ! grep -q 'src="cp-meet.js"' index.html; then
             echo ""
             echo "BLOQUANT — cp-meet.js existe mais index.html ne le charge pas."
