@@ -56,6 +56,8 @@ jobs:
         run: node --test tests/ht-asr-hardening.test.cjs
       - name: Two-Way — annulation du microphone
         run: node --test tests/institutional-mic-cancel.test.cjs
+        - name: ht-mt - pas de repli anglais silencieux
+          run: node --test tests/ht-mt-no-silent-english.test.cjs
 
       - name: Fichiers essentiels présents
         run: |
