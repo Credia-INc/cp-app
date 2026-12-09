@@ -58,6 +58,8 @@ jobs:
         run: node --test tests/institutional-mic-cancel.test.cjs
       - name: ht-mt - pas de repli anglais silencieux
         run: node --test tests/ht-mt-no-silent-english.test.cjs
+      - name: Two-Way - etiquette de tour synchronisee
+        run: node --test tests/twoway-turn-label.test.cjs
 
       - name: Fichiers essentiels présents
         run: |
