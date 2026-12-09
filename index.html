@@ -762,8 +762,19 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
   <div class="settings-section">
     <div class="settings-row">
       <div class="s-icon" style="background:rgba(34,197,94,0.12);">🔴</div>
-      <div class="s-info"><strong>Keep Original Voice</strong><span>Coming in v0.3 — voice preservation</span></div>
-      <button class="toggle" style="opacity:.5;pointer-events:none;"></button>
+      <div class="s-info"><strong>Personal Voice</strong><span>Speak translations in Dr. Panier's cloned voice</span></div>
+      <button class="toggle" id="personalVoiceToggle" onclick="togglePersonalVoice(this)"></button>
+    </div>
+    <div class="settings-row" style="flex-direction:column;align-items:stretch;gap:8px;">
+      <div class="s-info"><strong>Enroll my voice</strong><span id="enrollStatus">No voice enrolled (using default)</span></div>
+      <label style="font-size:12px;color:var(--muted);display:flex;gap:8px;align-items:flex-start;">
+        <input type="checkbox" id="enrollConsent" style="margin-top:2px;">
+        <span>I consent to my own voice being cloned (ElevenLabs) and used to speak my translations. I can remove it at any time.</span>
+      </label>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-primary" id="enrollBtn" onclick="toggleEnrollRecording()" style="flex:1;">Record my voice</button>
+        <button class="btn" onclick="clearEnrolledVoice()" style="flex:0 0 auto;">Remove</button>
+      </div>
     </div>
     <div class="settings-row">
       <div class="s-icon" style="background:rgba(124,92,252,0.12);">🔕</div>
@@ -982,6 +993,99 @@ let obStep = 0;
 let azureRecognizer = null;
 let azureRecognizerB = null;
 let isListeningB = false;
+// Personal (cloned) voice via ElevenLabs — routed through /api/voice-tts
+const PERSONAL_VOICE_ID = '0BjpGLzyNqS3NCBg9ELs';
+let keepOriginalVoice = false;
+try{ keepOriginalVoice = localStorage.getItem('lq_personalVoice') === '1'; }catch(_){}
+// Per-speaker cloned voices (optional). Dr Panier hardcoded on side A for now;
+// enrolled voices can be stored in localStorage 'lq_speakerVoices' as {"A":"id","B":"id"}.
+function speakerVoiceId(side){
+  let stored = {};
+  try{ stored = JSON.parse(localStorage.getItem('lq_speakerVoices') || '{}'); }catch(_){}
+  if(stored[side]) return stored[side];
+  return side === 'A' ? PERSONAL_VOICE_ID : null; // null → standard Azure voice
+}
+// Share MY cloned voice with room participants only when I opted in (Personal Voice ON)
+function syncSharedVoice(){
+  // Only a voice enrolled on THIS device is shared with a room — never the built-in demo voice
+  try{
+    let stored = {};
+    try{ stored = JSON.parse(localStorage.getItem('lq_speakerVoices') || '{}'); }catch(_){}
+    if(window.CPRemote && CPRemote.setVoiceId) CPRemote.setVoiceId(keepOriginalVoice && stored.A ? stored.A : null);
+  }catch(_){}
+}
+function togglePersonalVoice(el){
+  keepOriginalVoice = !keepOriginalVoice;
+  try{ localStorage.setItem('lq_personalVoice', keepOriginalVoice ? '1' : '0'); }catch(_){}
+  if(el) el.classList.toggle('on', keepOriginalVoice);
+  syncSharedVoice();
+}
+window.addEventListener('DOMContentLoaded', ()=>{
+  const t = document.getElementById('personalVoiceToggle');
+  if(t) t.classList.toggle('on', keepOriginalVoice);
+});
+window.addEventListener('load', ()=>{ syncSharedVoice(); updateEnrollStatus(); });
+
+// ── Voice enrollment: record ~60-90 s of MY OWN voice → /api/voice-enroll → voiceId ──
+let _enrollRec = null, _enrollStream = null, _enrollChunks = [], _enrollTimer = null, _enrollStart = 0;
+function updateEnrollStatus(msg){
+  const el = document.getElementById('enrollStatus');
+  if(!el) return;
+  let stored = {};
+  try{ stored = JSON.parse(localStorage.getItem('lq_speakerVoices') || '{}'); }catch(_){}
+  el.textContent = msg || (stored.A ? 'Voice enrolled on this device' : 'No voice enrolled (using default)');
+}
+async function toggleEnrollRecording(){
+  const btn = document.getElementById('enrollBtn');
+  if(_enrollRec){ _enrollRec.stop(); return; }
+  const consent = document.getElementById('enrollConsent');
+  if(!consent || !consent.checked){ updateEnrollStatus('Please confirm consent first'); return; }
+  try{
+    _enrollStream = await navigator.mediaDevices.getUserMedia({audio:true});
+  }catch(e){ updateEnrollStatus('Microphone blocked: ' + e.message); return; }
+  const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+  _enrollChunks = [];
+  _enrollRec = new MediaRecorder(_enrollStream, { mimeType });
+  _enrollRec.ondataavailable = e => { if(e.data.size > 0) _enrollChunks.push(e.data); };
+  _enrollRec.onstop = async () => {
+    clearInterval(_enrollTimer);
+    _enrollStream.getTracks().forEach(t => t.stop());
+    _enrollRec = null;
+    btn.textContent = 'Record my voice';
+    const secs = Math.round((Date.now() - _enrollStart) / 1000);
+    if(secs < 30){ updateEnrollStatus('Too short (' + secs + ' s). Record at least 60 s.'); return; }
+    updateEnrollStatus('Uploading…');
+    try{
+      const ext = mimeType.includes('mp4') ? 'm4a' : 'webm';
+      const form = new FormData();
+      form.append('name', 'Loquivox voice ' + new Date().toISOString().slice(0,10));
+      form.append('files', new Blob(_enrollChunks, { type: mimeType }), 'voice.' + ext);
+      const r = await fetch('/api/voice-enroll?consent=true', { method: 'POST', body: form });
+      const j = await r.json().catch(() => ({}));
+      if(!r.ok || !j.voice_id){ updateEnrollStatus('Enrollment failed (' + r.status + ')'); console.warn('[enroll]', j); return; }
+      let stored = {};
+      try{ stored = JSON.parse(localStorage.getItem('lq_speakerVoices') || '{}'); }catch(_){}
+      stored.A = j.voice_id;
+      localStorage.setItem('lq_speakerVoices', JSON.stringify(stored));
+      updateEnrollStatus('Voice enrolled'); syncSharedVoice();
+    }catch(e){ updateEnrollStatus('Enrollment failed: ' + e.message); }
+  };
+  _enrollStart = Date.now();
+  _enrollRec.start();
+  btn.textContent = 'Stop (aim for 60-90 s)';
+  _enrollTimer = setInterval(() => {
+    const s = Math.round((Date.now() - _enrollStart) / 1000);
+    updateEnrollStatus('Recording… ' + s + ' s');
+    if(s >= 90 && _enrollRec) _enrollRec.stop();
+  }, 1000);
+}
+function clearEnrolledVoice(){
+  let stored = {};
+  try{ stored = JSON.parse(localStorage.getItem('lq_speakerVoices') || '{}'); }catch(_){}
+  delete stored.A;
+  localStorage.setItem('lq_speakerVoices', JSON.stringify(stored));
+  updateEnrollStatus(); syncSharedVoice();
+}
 let remoteMode = false; // NOUVEAU : mode appel à distance
 // ── Original Voice state (Remote Call) ───────────────────────
 let remoteOriginalVoice = false;
@@ -1583,6 +1687,32 @@ const CALL_VOICES = {
 async function speakCallTTS(text, langCode, creds, onDone) {
   if (!callTtsEnabled || !text) { if(onDone) onDone(); return; }
   const ctx = getRCAudioCtx();
+  // Per-speaker cloned voice (the person who just spoke is activeSpeaker)
+  const voiceId = speakerVoiceId(activeSpeaker);
+
+  // Personal (cloned) voice when opted in; ElevenLabs is also the only Creole voice
+  if (langCode === 'ht' || (keepOriginalVoice && voiceId)) {
+    try {
+      const r = await fetch('/api/voice-tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(voiceId ? { text, voice_id: voiceId } : { text }),
+      });
+      if (r.ok) {
+        const buf = await r.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(buf.slice(0));
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(ctx.destination);
+        src.onended = () => { if(onDone) onDone(); };
+        if(ctx.state === 'suspended') await ctx.resume();
+        src.start(0);
+        return;
+      }
+    } catch(e) { console.warn('[TTS/ElevenLabs]', e); }
+    if (langCode === 'ht') { if(onDone) onDone(); return; }
+    // personal voice failed for a non-HT language: fall through to the standard Azure voice
+  }
 
   try {
     const voice = CALL_VOICES[langCode] || 'en-US-GuyNeural';
@@ -2763,6 +2893,9 @@ function shareLnNumber() {
    AMBIENT AI INTERPRETER
 ───────────────────────────────────────────────────── */
 let ambientRecognizer = null;
+let _ambTokRefresh = null;
+let ambSpeaking = false;   // echo gating: true while TTS is playing
+let ambSpeakUntil = 0;
 let ambientActive = false;
 let ambientSrc = { flag: '🇺🇸', name: 'English' };
 let ambientTgt = { flag: '🇫🇷', name: 'French' };
@@ -2801,21 +2934,41 @@ async function startAmbient() {
     ambientRecognizer = new SpeechSDK.TranslationRecognizer(cfg, audio);
 
     ambientRecognizer.recognizing = (_s, e) => {
+      if (ambSpeaking || Date.now() < ambSpeakUntil) return; // echo gating
       document.getElementById('ambientPartial').textContent = e.result.text || '';
     };
 
     ambientRecognizer.recognized = (_s, e) => {
+      if (ambSpeaking || Date.now() < ambSpeakUntil) return; // ignore our own TTS picked up by the mic
       if (e.result.reason !== SpeechSDK.ResultReason.TranslatedSpeech || !e.result.text) return;
       const text = e.result.text;
-      const trans = e.result.translations.get(LANG_TRANS[ambientTgt.name] || 'fr') || '';
+      const tgtCode = LANG_TRANS[ambientTgt.name] || 'fr';
+      const trans = e.result.translations.get(tgtCode) || '';
       document.getElementById('ambientPartial').textContent = '';
       document.getElementById('ambientFinal').textContent = text;
       if (trans) document.getElementById('ambientTrans').textContent = ambientTgt.flag + ' ' + trans;
+      // Spoken translation (off by default; enabled by the "Spoken Translation" toggle)
+      const spk = document.getElementById('ambientSpeakToggle');
+      if (trans && spk && spk.classList.contains('on')) {
+        ambSpeaking = true;
+        getCpToken().then(tk => speakCallTTS(trans, tgtCode, tk, () => {
+          ambSpeaking = false;
+          ambSpeakUntil = Date.now() + 800; // tail so the speaker's decay isn't transcribed
+        })).catch(() => { ambSpeaking = false; });
+      }
     };
 
     ambientRecognizer.startContinuousRecognitionAsync(
       () => {
         ambientActive = true;
+        // Refresh the Azure token every 4 min (tokens expire after ~10 min)
+        if(!_ambTokRefresh) _ambTokRefresh = setInterval(async () => {
+          try{
+            _cpTokenCache = { token: null, region: null, exp: 0 };
+            const tk = await getCpToken();
+            if(ambientRecognizer && tk && tk.token) ambientRecognizer.authorizationToken = tk.token;
+          }catch(e){ console.warn('[ambient token refresh]', e); }
+        }, 4*60*1000);
         const ring = document.getElementById('ambientRing');
         ring.classList.add('active');
         document.getElementById('ambientIcon').textContent = '🎤';
@@ -2841,6 +2994,8 @@ async function startAmbient() {
 }
 
 function stopAmbient() {
+  ambSpeaking = false; ambSpeakUntil = 0;
+  if (_ambTokRefresh) { clearInterval(_ambTokRefresh); _ambTokRefresh = null; }
   if (ambientRecognizer) {
     ambientRecognizer.stopContinuousRecognitionAsync(() => {
       ambientRecognizer.close();
@@ -3159,13 +3314,13 @@ function stopAmbient() {
     </div>
     <div class="prem-row">
       <div class="prem-row-icon" style="background:rgba(34,197,94,0.12);">🎧</div>
-      <div class="prem-row-info"><strong>Earbud Audio</strong><span>Route translation to earbuds</span></div>
-      <button class="toggle" onclick="this.classList.toggle('on')"></button>
+      <div class="prem-row-info"><strong>Spoken Translation</strong><span>Speak the translation aloud (use earbuds)</span></div>
+      <button class="toggle" id="ambientSpeakToggle" onclick="this.classList.toggle('on')"></button>
     </div>
     <div class="prem-row">
       <div class="prem-row-icon" style="background:rgba(245,158,11,0.12);">📴</div>
-      <div class="prem-row-info"><strong>Offline Mode</strong><span>Device-only processing</span></div>
-      <button class="toggle" onclick="alert('Offline mode — coming soon')"></button>
+      <div class="prem-row-info"><strong>Offline Mode</strong><span>Coming soon — requires on-device engine</span></div>
+      <button class="toggle" style="opacity:.5;pointer-events:none;"></button>
     </div>
   </div>
 
