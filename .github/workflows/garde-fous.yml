@@ -52,6 +52,9 @@ jobs:
       - name: Two-Way — passage automatique
         run: node --test tests/twoway-handoff.test.cjs
 
+      - name: ASR — limites et confidentialité
+        run: node --test tests/ht-asr-hardening.test.cjs
+
       - name: Voix créole — aucune substitution française
         run: node --test tests/creole-tts.test.cjs
 
