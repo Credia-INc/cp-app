@@ -34,12 +34,14 @@ export default async function handler(req, res) {
   }
 
   const inputs = body?.inputs ?? body?.text;
-  const to = body?.to || 'en';
+  // Accept both field names: { inputs|text, to|target, from }
+  const to = body?.to || body?.target || 'en';
+  const from = body?.from || 'ht';
   if (!inputs) { res.status(400).json({ error: '"inputs" field required' }); return; }
 
   try {
     if (azKey && azRegion) {
-      const r = await fetch(`${azEndpoint}/translate?api-version=3.0&from=ht&to=${encodeURIComponent(to)}`, {
+      const r = await fetch(`${azEndpoint}/translate?api-version=3.0&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, {
         method: 'POST',
         headers: {
           'Ocp-Apim-Subscription-Key': azKey,
@@ -54,7 +56,19 @@ export default async function handler(req, res) {
         return;
       }
       if (!(hfUrl && hfKey)) { res.status(r.status).json({ error: await r.text() }); return; }
-      // else fall through to HF (ht->en only)
+      // else fall through to HF — only allowed when the request really is ht -> en
+    }
+
+    // The HuggingFace fallback only translates Haitian Creole -> English.
+    // Never present English as the requested language (AGENTS.md §2: no false results).
+    if (String(to).toLowerCase() !== 'en' || String(from).toLowerCase() !== 'ht') {
+      res.status(503).json({
+        error: 'translation_unavailable',
+        detail: 'Azure Translator unavailable and the fallback only translates ht -> en',
+        requested_from: from,
+        requested_target: to,
+      });
+      return;
     }
 
     const r = await fetch(hfUrl, {
