@@ -1166,6 +1166,7 @@ function updateCallUI(){
   document.getElementById('bLangA').textContent=currentLangA.name;
   document.getElementById('bFlagB').textContent=currentLangB.flag;
   document.getElementById('bLangB').textContent=currentLangB.name;
+  updateTurnLabel(); // keep "Speaker X · language" in sync after any language change
 }
 
 function swapLangs(){
