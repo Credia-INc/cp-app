@@ -754,6 +754,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
       <div class="s-info"><strong>Personal Voice</strong><span>Speak translations in Dr. Panier's cloned voice</span></div>
       <button class="toggle" id="personalVoiceToggle" onclick="togglePersonalVoice(this)"></button>
     </div>
+    <div class="settings-row" style="flex-direction:column;align-items:stretch;gap:8px;">
+      <div class="s-info"><strong>Enroll my voice</strong><span id="enrollStatus">No voice enrolled (using default)</span></div>
+      <label style="font-size:12px;color:var(--muted);display:flex;gap:8px;align-items:flex-start;">
+        <input type="checkbox" id="enrollConsent" style="margin-top:2px;">
+        <span>I consent to my own voice being cloned (ElevenLabs) and used to speak my translations. I can remove it at any time.</span>
+      </label>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-primary" id="enrollBtn" onclick="toggleEnrollRecording()" style="flex:1;">Record my voice</button>
+        <button class="btn" onclick="clearEnrolledVoice()" style="flex:0 0 auto;">Remove</button>
+      </div>
+    </div>
     <div class="settings-row">
       <div class="s-icon" style="background:rgba(124,92,252,0.12);">🔕</div>
       <div class="s-info"><strong>Noise Cancellation</strong><span>Filter background sounds</span></div>
@@ -1006,15 +1017,87 @@ function speakerVoiceId(side){
   if(stored[side]) return stored[side];
   return side === 'A' ? PERSONAL_VOICE_ID : null; // null → standard Azure voice
 }
+// Share MY cloned voice with room participants only when I opted in (Personal Voice ON)
+function syncSharedVoice(){
+  // Only a voice enrolled on THIS device is shared with a room — never the built-in demo voice
+  try{
+    let stored = {};
+    try{ stored = JSON.parse(localStorage.getItem('lq_speakerVoices') || '{}'); }catch(_){}
+    if(window.CPRemote && CPRemote.setVoiceId) CPRemote.setVoiceId(keepOriginalVoice && stored.A ? stored.A : null);
+  }catch(_){}
+}
 function togglePersonalVoice(el){
   keepOriginalVoice = !keepOriginalVoice;
   try{ localStorage.setItem('lq_personalVoice', keepOriginalVoice ? '1' : '0'); }catch(_){}
   if(el) el.classList.toggle('on', keepOriginalVoice);
+  syncSharedVoice();
 }
 window.addEventListener('DOMContentLoaded', ()=>{
   const t = document.getElementById('personalVoiceToggle');
   if(t) t.classList.toggle('on', keepOriginalVoice);
 });
+window.addEventListener('load', ()=>{ syncSharedVoice(); updateEnrollStatus(); });
+
+// ── Voice enrollment: record ~60-90 s of MY OWN voice → /api/voice-enroll → voiceId ──
+let _enrollRec = null, _enrollStream = null, _enrollChunks = [], _enrollTimer = null, _enrollStart = 0;
+function updateEnrollStatus(msg){
+  const el = document.getElementById('enrollStatus');
+  if(!el) return;
+  let stored = {};
+  try{ stored = JSON.parse(localStorage.getItem('lq_speakerVoices') || '{}'); }catch(_){}
+  el.textContent = msg || (stored.A ? 'Voice enrolled on this device' : 'No voice enrolled (using default)');
+}
+async function toggleEnrollRecording(){
+  const btn = document.getElementById('enrollBtn');
+  if(_enrollRec){ _enrollRec.stop(); return; }
+  const consent = document.getElementById('enrollConsent');
+  if(!consent || !consent.checked){ updateEnrollStatus('Please confirm consent first'); return; }
+  try{
+    _enrollStream = await navigator.mediaDevices.getUserMedia({audio:true});
+  }catch(e){ updateEnrollStatus('Microphone blocked: ' + e.message); return; }
+  const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
+  _enrollChunks = [];
+  _enrollRec = new MediaRecorder(_enrollStream, { mimeType });
+  _enrollRec.ondataavailable = e => { if(e.data.size > 0) _enrollChunks.push(e.data); };
+  _enrollRec.onstop = async () => {
+    clearInterval(_enrollTimer);
+    _enrollStream.getTracks().forEach(t => t.stop());
+    _enrollRec = null;
+    btn.textContent = 'Record my voice';
+    const secs = Math.round((Date.now() - _enrollStart) / 1000);
+    if(secs < 30){ updateEnrollStatus('Too short (' + secs + ' s). Record at least 60 s.'); return; }
+    updateEnrollStatus('Uploading…');
+    try{
+      const ext = mimeType.includes('mp4') ? 'm4a' : 'webm';
+      const form = new FormData();
+      form.append('name', 'Loquivox voice ' + new Date().toISOString().slice(0,10));
+      form.append('files', new Blob(_enrollChunks, { type: mimeType }), 'voice.' + ext);
+      const r = await fetch('/api/voice-enroll?consent=true', { method: 'POST', body: form });
+      const j = await r.json().catch(() => ({}));
+      if(!r.ok || !j.voice_id){ updateEnrollStatus('Enrollment failed (' + r.status + ')'); console.warn('[enroll]', j); return; }
+      let stored = {};
+      try{ stored = JSON.parse(localStorage.getItem('lq_speakerVoices') || '{}'); }catch(_){}
+      stored.A = j.voice_id;
+      localStorage.setItem('lq_speakerVoices', JSON.stringify(stored));
+      updateEnrollStatus('Voice enrolled'); syncSharedVoice();
+    }catch(e){ updateEnrollStatus('Enrollment failed: ' + e.message); }
+  };
+  _enrollStart = Date.now();
+  _enrollRec.start();
+  btn.textContent = 'Stop (aim for 60-90 s)';
+  _enrollTimer = setInterval(() => {
+    const s = Math.round((Date.now() - _enrollStart) / 1000);
+    updateEnrollStatus('Recording… ' + s + ' s');
+    if(s >= 90 && _enrollRec) _enrollRec.stop();
+  }, 1000);
+}
+function clearEnrolledVoice(){
+  let stored = {};
+  try{ stored = JSON.parse(localStorage.getItem('lq_speakerVoices') || '{}'); }catch(_){}
+  delete stored.A;
+  localStorage.setItem('lq_speakerVoices', JSON.stringify(stored));
+  updateEnrollStatus(); syncSharedVoice();
+}
 let htRecorder = null;   // MediaRecorder for HT speaker A
 let htRecorderB = null;  // MediaRecorder for HT speaker B
 // Two-Way auto (BUG 1-5)
