@@ -1005,6 +1005,9 @@ function speakerVoiceId(side){
   if(stored[side]) return stored[side];
   return side === 'A' ? PERSONAL_VOICE_ID : null; // null → standard Azure voice
 }
+// Two-Way: voice of the CURRENT speaker, only when Personal Voice is ON. Read by cp-meet.js,
+// whose speakCallTTS wrapper replaces the local one at runtime (otherwise the voice id is lost).
+window.twoWayVoiceId = function(){ return keepOriginalVoice ? speakerVoiceId(activeSpeaker) : null; };
 // Share MY cloned voice with room participants only when I opted in (Personal Voice ON)
 function syncSharedVoice(){
   // Only a voice enrolled on THIS device is shared with a room — never the built-in demo voice
