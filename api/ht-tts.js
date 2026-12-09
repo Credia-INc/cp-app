@@ -2,7 +2,9 @@
 // Configure a verified Haitian-Creole-capable voice and enable explicitly;
 // no keys or voice IDs are stored in this repository.
 export default async function handler(req, res) {
-  const origins = ['https://loquivox.app', 'https://cp-app-rho.vercel.app'];
+  // loquivox.app redirects to www.loquivox.app: both origins must be allowed, otherwise the
+  // browser blocks the Creole audio response (CORS) and Creole is silent.
+  const origins = ['https://loquivox.app', 'https://www.loquivox.app', 'https://cp-app-rho.vercel.app'];
   const origin = req.headers.origin || '';
   if (origins.includes(origin)) res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
