@@ -1,7 +1,10 @@
 /**
- * Vercel serverless proxy: HuggingFace Inference Endpoint — Haitian Creole → English MT
- * POST body: { "inputs": "text in Haitian Creole" }
- * Response: { "translation_text": "English translation" }
+ * Vercel serverless proxy: Haitian Creole -> target-language machine translation.
+ * Provider order:
+ *   1. Azure Translator if AZURE_TRANSLATOR_KEY + AZURE_TRANSLATOR_REGION are set
+ *   2. HuggingFace Inference Endpoint (Helsinki-NLP ht->en) if HT_MT_URL + HT_KEY are set
+ * POST body: { "inputs": "text in Haitian Creole", "to": "en" (optional, default en) }
+ * Response: { "translation_text": "..." }
  * Keys stay server-side in Vercel env vars — never exposed to the browser.
  */
 export default async function handler(req, res) {
@@ -11,9 +14,12 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') { res.status(200).end(); return; }
   if (req.method !== 'POST') { res.status(405).json({ error: 'POST required' }); return; }
 
-  const url = process.env.HT_MT_URL;
-  const key = process.env.HT_KEY;
-  if (!url || !key) { res.status(503).json({ error: 'MT endpoint not configured' }); return; }
+  const azKey = process.env.AZURE_TRANSLATOR_KEY;
+  const azRegion = process.env.AZURE_TRANSLATOR_REGION;
+  const azEndpoint = (process.env.AZURE_TRANSLATOR_ENDPOINT || 'https://api.cognitive.microsofttranslator.com').replace(/\/$/, '');
+  const hfUrl = process.env.HT_MT_URL;
+  const hfKey = process.env.HT_KEY;
+  if (!(azKey && azRegion) && !(hfUrl && hfKey)) { res.status(503).json({ error: 'MT not configured' }); return; }
 
   let body;
   try {
@@ -28,24 +34,37 @@ export default async function handler(req, res) {
   }
 
   const inputs = body?.inputs ?? body?.text;
+  const to = body?.to || 'en';
   if (!inputs) { res.status(400).json({ error: '"inputs" field required' }); return; }
 
   try {
-    const r = await fetch(url, {
+    if (azKey && azRegion) {
+      const r = await fetch(`${azEndpoint}/translate?api-version=3.0&from=ht&to=${encodeURIComponent(to)}`, {
+        method: 'POST',
+        headers: {
+          'Ocp-Apim-Subscription-Key': azKey,
+          'Ocp-Apim-Subscription-Region': azRegion,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify([{ Text: inputs }]),
+      });
+      if (r.ok) {
+        const j = await r.json();
+        res.status(200).json({ translation_text: j?.[0]?.translations?.[0]?.text || '' });
+        return;
+      }
+      if (!(hfUrl && hfKey)) { res.status(r.status).json({ error: await r.text() }); return; }
+      // else fall through to HF (ht->en only)
+    }
+
+    const r = await fetch(hfUrl, {
       method: 'POST',
-      headers: {
-        'Authorization': 'Bearer ' + key,
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Authorization': 'Bearer ' + hfKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ inputs }),
     });
-
     const data = await r.json();
     if (!r.ok) { res.status(r.status).json(data); return; }
-
-    // HF returns [{ translation_text: '...' }] — flatten to { translation_text }
-    const result = Array.isArray(data) ? data[0] : data;
-    res.status(200).json(result);
+    res.status(200).json(Array.isArray(data) ? data[0] : data);
   } catch (e) {
     res.status(502).json({ error: e.message });
   }
