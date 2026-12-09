@@ -60,6 +60,8 @@ jobs:
         run: node --test tests/ht-mt-no-silent-english.test.cjs
       - name: Two-Way - etiquette de tour synchronisee
         run: node --test tests/twoway-turn-label.test.cjs
+      - name: Two-Way - voix personnelle (voiceId)
+        run: node --test tests/twoway-personal-voice.test.cjs
 
       - name: Fichiers essentiels présents
         run: |
