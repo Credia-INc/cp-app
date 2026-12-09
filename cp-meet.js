@@ -226,7 +226,7 @@
    * On désactive la voix du module de base pour éviter de parler deux fois.
    * ──────────────────────────────────────────────────────────────────── */
   const TTS_VOICES = {
-    fr:'fr-CA-JeanNeural',   en:'en-US-GuyNeural',    es:'es-MX-JorgeNeural',
+    fr:'fr-FR-VivienneMultilingualNeural',   en:'en-US-GuyNeural',    es:'es-MX-JorgeNeural',
     de:'de-DE-ConradNeural', pt:'pt-BR-AntonioNeural', ar:'ar-SA-HamedNeural',
     zh:'zh-CN-YunxiNeural',  ja:'ja-JP-KeitaNeural',   ko:'ko-KR-InJoonNeural',
     ru:'ru-RU-DmitryNeural', hi:'hi-IN-MadhurNeural',  it:'it-IT-DiegoNeural',
