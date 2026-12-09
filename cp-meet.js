@@ -994,7 +994,13 @@
     if (typeof window.speakCallTTS === 'function' && !window.speakCallTTS.__cpm) {
       const patched = function (text, langCode, _creds, onDone) {
         let pending;
-        try { pending = speakText(text, shortCode(langCode)); }
+        try {
+          // Voix personnelle du locuteur (opt-in « Personal Voice »), fournie par
+          // index.html ; null sinon. Sans cela le voiceId était perdu en Two-Way.
+          const voiceId = (typeof window !== 'undefined' && typeof window.twoWayVoiceId === 'function')
+            ? window.twoWayVoiceId() : null;
+          pending = speakText(text, shortCode(langCode), voiceId);
+        }
         catch (e) { console.warn('[cp-meet]', e); }
         Promise.resolve(pending).then(
           () => { if (typeof onDone === 'function') onDone(); },
