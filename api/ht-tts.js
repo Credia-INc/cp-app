@@ -1,72 +1,59 @@
-/**
- * Vercel serverless proxy: Haitian Creole TTS
- * Primary: HuggingFace SpeechT5 TTS endpoint (HT_TTS_URL + HT_KEY)
- * Fallback: Azure TTS with fr-FR-VivienneMultilingualNeural voice
- * Keys stay server-side in Vercel env vars — never exposed to the browser.
- */
+// Haitian Creole audio must never silently use a French voice.
+// Configure a verified Haitian-Creole-capable voice and enable explicitly;
+// no keys or voice IDs are stored in this repository.
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origins = ['https://loquivox.app', 'https://cp-app-rho.vercel.app'];
+  const origin = req.headers.origin || '';
+  if (origins.includes(origin)) res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  if (req.method === 'OPTIONS') { res.status(200).end(); return; }
+  res.setHeader('Cache-Control', 'private, no-store');
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  if (req.method !== 'GET' && req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const text = req.query.text ?? req.body?.text;
-  if (!text) { res.status(400).json({ error: 'text required' }); return; }
-
-  const hfUrl = process.env.HT_TTS_URL;
-  const hfKey = process.env.HT_KEY;
-
-  // --- Primary: HuggingFace SpeechT5 ---
-  if (hfUrl && hfKey) {
-    try {
-      const r = await fetch(hfUrl, {
-        method: 'POST',
-        headers: {
-          'Authorization': 'Bearer ' + hfKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ inputs: text }),
-      });
-      if (r.ok) {
-        const buf = await r.arrayBuffer();
-        res.setHeader('Content-Type', r.headers.get('content-type') || 'audio/wav');
-        res.send(Buffer.from(buf));
-        return;
-      }
-      // Non-OK — fall through to Azure
-      console.warn('HF TTS failed (' + r.status + '), falling back to Azure');
-    } catch (e) {
-      console.warn('HF TTS error:', e.message, '— falling back to Azure');
-    }
+  const text = req.method === 'POST' ? req.body?.text : req.query?.text;
+  if (typeof text !== 'string' || !text.trim() || text.length > 1200) {
+    return res.status(400).json({ error: 'Text required (maximum 1200 characters)' });
+  }
+  // TTS is an external paid service: no accidental billing on deployment.
+  const apiKey = process.env.ELEVENLABS_API_KEY;
+  const voiceId = process.env.ELEVENLABS_HT_VOICE_ID;
+  if (process.env.HT_TTS_ENABLED !== 'true' || !apiKey || !voiceId) {
+    return res.status(503).json({ error: 'Haitian Creole voice is not configured' });
+  }
+  if (!/^[A-Za-z0-9_-]{10,80}$/.test(voiceId)) {
+    return res.status(503).json({ error: 'Haitian Creole voice configuration invalid' });
   }
 
-  // --- Fallback: Azure TTS ---
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
   try {
-    const cpHeaders = { 'Content-Type': 'application/json' };
-    if (process.env.CP_APP_KEY) cpHeaders['X-CP-App-Key'] = process.env.CP_APP_KEY;
-    const tokenRes = await fetch('https://cp-server-kdbg.onrender.com/api/token', { headers: cpHeaders });
-    if (!tokenRes.ok) { res.status(502).json({ error: 'token fetch failed' }); return; }
-    const { token, region } = await tokenRes.json();
-
-    const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const ssml = `<speak version='1.0' xml:lang='fr-FR'><voice name='fr-FR-VivienneMultilingualNeural'>${escaped}</voice></speak>`;
-
-    const r = await fetch(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+    const response = await fetch('https://api.elevenlabs.io/v1/text-to-speech/' + voiceId, {
       method: 'POST',
+      signal: controller.signal,
       headers: {
-        'Authorization': 'Bearer ' + token,
-        'Content-Type': 'application/ssml+xml',
-        'X-Microsoft-OutputFormat': 'audio-24khz-96kbitrate-mono-mp3',
-        'User-Agent': 'Loquivox',
+        'xi-api-key': apiKey,
+        'Content-Type': 'application/json',
+        'Accept': 'audio/mpeg',
       },
-      body: ssml,
+      body: JSON.stringify({
+        text: text.trim(),
+        model_id: process.env.ELEVENLABS_HT_MODEL_ID || 'eleven_multilingual_v2',
+      }),
     });
-
-    if (!r.ok) { res.status(r.status).json({ error: 'Azure TTS error' }); return; }
-    const buf = await r.arrayBuffer();
+    if (!response.ok) return res.status(502).json({ error: 'Creole voice provider unavailable' });
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('audio/')) {
+      return res.status(502).json({ error: 'Invalid Creole voice response' });
+    }
+    const data = await response.arrayBuffer();
+    if (!data.byteLength) return res.status(502).json({ error: 'Empty Creole audio response' });
     res.setHeader('Content-Type', 'audio/mpeg');
-    res.send(Buffer.from(buf));
-  } catch (e) {
-    res.status(502).json({ error: e.message });
+    return res.status(200).send(Buffer.from(data));
+  } catch (_) {
+    return res.status(502).json({ error: 'Creole voice temporarily unavailable' });
+  } finally {
+    clearTimeout(timeout);
   }
 }
