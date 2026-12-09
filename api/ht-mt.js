@@ -34,12 +34,14 @@ export default async function handler(req, res) {
   }
 
   const inputs = body?.inputs ?? body?.text;
-  const to = body?.to || 'en';
+  // Accept both field names: { inputs|text, to|target, from }
+  const to = body?.to || body?.target || 'en';
+  const from = body?.from || 'ht';
   if (!inputs) { res.status(400).json({ error: '"inputs" field required' }); return; }
 
   try {
     if (azKey && azRegion) {
-      const r = await fetch(`${azEndpoint}/translate?api-version=3.0&from=ht&to=${encodeURIComponent(to)}`, {
+      const r = await fetch(`${azEndpoint}/translate?api-version=3.0&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, {
         method: 'POST',
         headers: {
           'Ocp-Apim-Subscription-Key': azKey,
