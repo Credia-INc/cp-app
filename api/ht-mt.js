@@ -37,8 +37,9 @@ export default async function handler(req, res) {
   // Accept both field names: { inputs|text, to|target, from }
   const to = body?.to || body?.target || 'en';
   const from = body?.from || 'ht';
-  if (!inputs) { res.status(400).json({ error: '"inputs" field required' }); return; }
+  if (typeof inputs !== 'string' || !inputs.trim() || typeof from !== 'string' || typeof to !== 'string') { res.status(400).json({ error: '"inputs" field required' }); return; }
 
+  const canFallback = from === 'ht' && to === 'en' && hfUrl && hfKey;
   try {
     if (azKey && azRegion) {
       const r = await fetch(`${azEndpoint}/translate?api-version=3.0&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, {
@@ -52,13 +53,17 @@ export default async function handler(req, res) {
       });
       if (r.ok) {
         const j = await r.json();
-        res.status(200).json({ translation_text: j?.[0]?.translations?.[0]?.text || '' });
-        return;
+        const translation = j?.[0]?.translations?.[0];
+        if (translation?.to === to && typeof translation.text === 'string' && translation.text.trim()) {
+          res.status(200).json({ translation_text: translation.text }); return;
+        }
+        if (!canFallback) { res.status(502).json({ error: 'Invalid translation response' }); return; }
       }
-      if (!(hfUrl && hfKey)) { res.status(r.status).json({ error: await r.text() }); return; }
+      if (!r.ok && !canFallback) { res.status(502).json({ error: 'Translation provider unavailable' }); return; }
       // else fall through to HF (ht->en only)
     }
 
+    if (!canFallback) { res.status(503).json({ error: 'Requested language pair unavailable' }); return; }
     const r = await fetch(hfUrl, {
       method: 'POST',
       headers: { 'Authorization': 'Bearer ' + hfKey, 'Content-Type': 'application/json' },
@@ -66,7 +71,9 @@ export default async function handler(req, res) {
     });
     const data = await r.json();
     if (!r.ok) { res.status(r.status).json(data); return; }
-    res.status(200).json(Array.isArray(data) ? data[0] : data);
+    const translation = (Array.isArray(data) ? data[0] : data)?.translation_text;
+    if (typeof translation !== 'string' || !translation.trim()) { res.status(502).json({ error: 'Invalid translation response' }); return; }
+    res.status(200).json({ translation_text: translation });
   } catch (e) {
     res.status(502).json({ error: e.message });
   }
