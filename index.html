@@ -1171,6 +1171,7 @@ function updateCallUI(){
 function swapLangs(){
   twoWayAutoRunning = false;
   ++twoWaySessionId;
+  cancelHtTurn();
   if(isListening) stopListening();
   if(isListeningB) stopListeningB();
   [currentLangA,currentLangB]=[currentLangB,currentLangA];
@@ -1440,7 +1441,9 @@ function toggleMic(){
     }
     return;
   }
+  if(typeof htTurn !== 'undefined' && htTurn?.recorder?.state === 'recording'){ htTurn.recorder.stop(); return; }
   if(twoWayAutoRunning || isListening || isListeningB){
+    if(typeof cancelHtTurn === 'function') cancelHtTurn();
     twoWayAutoRunning = false;
     ++twoWaySessionId;
     if(isListening) stopListening();
@@ -1455,6 +1458,7 @@ function toggleMic(){
 
 function failTwoWayRecognition(error, sessionId){
   if(sessionId !== twoWaySessionId || !twoWayAutoRunning) return;
+  cancelHtTurn();
   twoWayAutoRunning = false;
   ++twoWaySessionId;
   if(isListening) stopListening();
@@ -1462,15 +1466,76 @@ function failTwoWayRecognition(error, sessionId){
   showMicError(error && error.message ? error.message : String(error || 'Speech recognition unavailable'));
 }
 
+// Explicit recorded turns for Haitian Creole; never route HT speech to French ASR.
+let htTurn = null;
+function cancelHtTurn(){
+  const turn = htTurn;
+  htTurn = null;
+  if(!turn) return;
+  turn.controller.abort();
+  clearTimeout(turn.timer);
+  if(turn.recorder && turn.recorder.state !== 'inactive') turn.recorder.stop();
+  if(turn.stream) turn.stream.getTracks().forEach(t=>t.stop());
+}
+async function startHtTurn(side, sessionId){
+  const turn = {controller:new AbortController(), chunks:[], stream:null, recorder:null, timer:null};
+  htTurn = turn;
+  const live = ()=>htTurn === turn && twoWayAutoRunning && sessionId === twoWaySessionId;
+  try {
+    const target = LANG_TRANS[(side === 'A' ? currentLangB : currentLangA).name];
+    if(!target || target === 'ht') throw new Error('Select a different target language');
+    if(typeof MediaRecorder === 'undefined') throw new Error('Haitian Creole recording unavailable on this browser');
+    const stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true}});
+    if(!live()){stream.getTracks().forEach(t=>t.stop());return;}
+    turn.stream = stream;
+    const mime = ['audio/webm','audio/mp4','audio/ogg'].find(t=>MediaRecorder.isTypeSupported(t));
+    turn.recorder = mime ? new MediaRecorder(stream,{mimeType:mime}) : new MediaRecorder(stream);
+    turn.recorder.ondataavailable = e=>{if(e.data.size) turn.chunks.push(e.data);};
+    turn.recorder.onerror = ()=>{if(live()) failTwoWayRecognition(new Error('Creole recording failed'),sessionId);};
+    turn.recorder.onstop = async ()=>{
+      clearTimeout(turn.timer);
+      stream.getTracks().forEach(t=>t.stop());
+      if(!live()) return;
+      try {
+        document.getElementById('micLabel').textContent='Translating…';
+        const audio = new Blob(turn.chunks,{type:turn.recorder.mimeType || mime});
+        if(audio.size < 100) throw new Error('No audio recorded');
+        const asr = await fetch('/api/ht-asr',{method:'POST',headers:{'Content-Type':audio.type},body:audio,signal:turn.controller.signal});
+        if(!asr.ok) throw new Error('Creole recognition unavailable');
+        const {text} = await asr.json();
+        if(!live()) return;
+        if(typeof text !== 'string' || !text.trim()) throw new Error('No speech recognized');
+        const mt = await fetch('/api/ht-mt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inputs:text,to:target}),signal:turn.controller.signal});
+        if(!mt.ok) throw new Error('Creole translation unavailable');
+        const {translation_text:translated} = await mt.json();
+        if(!live()) return;
+        if(typeof translated !== 'string' || !translated.trim()) throw new Error('Empty translation');
+        document.getElementById('orig'+side).textContent=text;
+        document.getElementById('trans'+side).textContent=translated;
+        htTurn=null;
+        if(side==='A') stopListening(); else stopListeningB();
+        speakCallTTS(translated,target,null,()=>switchToSpeaker(side==='A'?'B':'A',sessionId));
+      }catch(e){if(live()) failTwoWayRecognition(e,sessionId);}
+    };
+    if(side==='A') isListening=true; else isListeningB=true;
+    document.getElementById('micBtn').classList.add('listening');
+    document.getElementById('micLabel').textContent='Tap to translate Creole';
+    animateWave(true);
+    turn.recorder.start();
+    turn.timer=setTimeout(()=>{if(live() && turn.recorder.state==='recording') turn.recorder.stop();},10000);
+  }catch(e){if(live()) failTwoWayRecognition(e,sessionId);}
+}
 function checkTwoWayLanguages(sessionId){
-  if(currentLangA.name !== 'Haitian Creole' && currentLangB.name !== 'Haitian Creole') return true;
-  failTwoWayRecognition(new Error('Haitian Creole speech/translation is not yet available. French must not be substituted. Please use a validated language pair.'), sessionId);
-  return false;
+  if(currentLangA.name === 'Haitian Creole' && currentLangB.name === 'Haitian Creole'){
+    failTwoWayRecognition(new Error('Select two different languages'),sessionId);return false;
+  }
+  return true;
 }
 
 async function startListening(){
   const sessionId = twoWaySessionId;
   if(!checkTwoWayLanguages(sessionId)) return;
+  if(currentLangA.name === 'Haitian Creole') return startHtTurn('A',sessionId);
   try{ await ensureMic(); }
   catch(e){ failTwoWayRecognition(e,sessionId); return; }
   if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
@@ -1492,7 +1557,7 @@ async function startListening(){
         : SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
       speechConfig.speechRecognitionLanguage = LANG_SPEECH[currentLangA.name] || 'en-US';
       const targetLang = LANG_TRANS[currentLangB.name] || 'fr';
-      // Creole pairs are rejected by checkTwoWayLanguages; never fake French.
+      // HT input uses startHtTurn; Azure handles other source languages.
       const azureTargetLang = targetLang;
       speechConfig.addTargetLanguage(azureTargetLang);
 
@@ -1564,6 +1629,7 @@ function toggleMicB(){
 async function startListeningB(){
   const sessionId = twoWaySessionId;
   if(!checkTwoWayLanguages(sessionId)) return;
+  if(currentLangB.name === 'Haitian Creole') return startHtTurn('B',sessionId);
   try{ await ensureMic(); }
   catch(e){ failTwoWayRecognition(e,sessionId); return; }
   if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
@@ -1743,6 +1809,7 @@ async function speakCallTTS(text, langCode, creds, onDone) {
 function endCall(){
   twoWayAutoRunning = false;
   ++twoWaySessionId;
+  cancelHtTurn();
   if(isListeningB) stopListeningB();
   if(remoteMode){
     try{ CPRemote.leave(); }catch(e){}
@@ -1764,6 +1831,7 @@ function endCall(){
 function openLangPicker(side){
   twoWayAutoRunning = false;
   ++twoWaySessionId;
+  cancelHtTurn();
   pickingFor=side;
   // In Two-Way Call, clicking a language panel also switches whose turn it is
   if(!remoteMode && document.getElementById('call')?.classList.contains('active')){
@@ -1801,6 +1869,7 @@ function renderLangList(langs){
 function selectLang(flag,name){
   twoWayAutoRunning = false;
   ++twoWaySessionId;
+  cancelHtTurn();
   if(isListening) stopListening();
   if(isListeningB) stopListeningB();
   if(pickingFor==='A') currentLangA={flag,name};
