@@ -93,7 +93,10 @@ test('Azure failure cannot leave Two-Way falsely listening', () => {
 test('Creole is never secretly substituted by French', () => {
   assert.match(html,/if\(!checkTwoWayLanguages\(sessionId\)\) return/);
   assert.doesNotMatch(html,/targetLang === 'ht' \? 'fr' : targetLang/);
-  assert.match(html,/Haitian Creole speech\/translation is not yet available/);
+  assert.match(html,/currentLangA.name === 'Haitian Creole'\) return startHtTurn\('A',sessionId\)/);
+  assert.match(html,/currentLangB.name === 'Haitian Creole'\) return startHtTurn\('B',sessionId\)/);
+  assert.match(html,/fetch\('\/api\/ht-asr'/);
+  assert.match(html,/fetch\('\/api\/ht-mt'/);
 });
 
 test('closing a recognizer never targets a newer instance', () => {
