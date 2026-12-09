@@ -47,6 +47,7 @@
     recognizer: null,
     ttsQueue: Promise.resolve(),
     ttsEnabled: true,
+    myVoiceId: null,   // cloned voice of THIS speaker, shared only if they opted in
     onEvent: () => {},
   };
 
@@ -217,6 +218,7 @@
         srcLang: state.myLang,
         original: e.result.text,
         translations,
+        voiceId: state.myVoiceId || undefined,
       }));
     };
 
@@ -319,6 +321,7 @@
 
   // ── TTS: play received translation through speakers ──────────────
   const HT_TTS_URL = 'https://cp-app-rho.vercel.app/api/ht-tts';
+  const VOICE_TTS_URL = 'https://cp-app-rho.vercel.app/api/voice-tts';
 
   const TTS_VOICES = {
     fr: 'fr-FR-VivienneMultilingualNeural', en: 'en-US-GuyNeural',
@@ -342,6 +345,25 @@
     state.ttsQueue = state.ttsQueue.then(() => new Promise(async (resolve) => {
       try {
         const ctx = getAudioCtx(); // always use pre-unlocked AudioContext
+        // Speaker's own cloned voice (sent only when the speaker opted in)
+        if (m.voiceId) {
+          try {
+            const pr = await fetch(VOICE_TTS_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text, voice_id: m.voiceId }),
+            });
+            if (pr.ok) {
+              const pdec = await ctx.decodeAudioData((await pr.arrayBuffer()).slice(0));
+              const psrc = ctx.createBufferSource();
+              psrc.buffer = pdec;
+              psrc.connect(ctx.destination);
+              psrc.onended = resolve;
+              psrc.start(0);
+              return;
+            }
+          } catch (_) { /* fall back to the standard voice below */ }
+        }
           // Azure TTS REST API — bypass SDK's internal AudioContext (which starts suspended)
           const creds = await getAzureToken();
           const voice = TTS_VOICES[state.myLang] || 'en-US-GuyNeural';
@@ -391,6 +413,7 @@
     leave:           () => { stopSpeaking(); stopAudioStream(); state.ws?.close(); },
     on:              (cb) => { state.onEvent = cb; },
     setTTS:          (v) => { state.ttsEnabled = !!v; },
+    setVoiceId:      (id) => { state.myVoiceId = id || null; },
     sendRaw:         (obj) => state.ws?.send(JSON.stringify(obj)),
     get room()       { return state.room; },
     get peers()      { return state.peers; },
