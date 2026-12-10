@@ -33,7 +33,7 @@ test('fallback is allowed for ht -> en', async () => {
   assert.strictEqual(r.json.translation_text, 'Hello');
 });
 test('text/target aliases are accepted', async () => {
-  const azureOk = async () => ({ ok: true, status: 200, json: async () => [{ translations: [{ text: 'Hola' }] }] });
+  const azureOk = async () => ({ ok: true, status: 200, json: async () => [{ translations: [{ text: 'Hola', to: 'es' }] }] });
   const r = await call({ text: 'Bonjour', target: 'es', from: 'fr' }, env, azureOk);
   assert.strictEqual(r.status, 200);
   assert.strictEqual(r.json.translation_text, 'Hola');
