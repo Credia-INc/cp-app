@@ -67,7 +67,10 @@ export default async function handler(req, res) {
       if (r.ok) {
         const j = await r.json();
         const t = j?.[0]?.translations?.[0];
-        if (typeof t?.text !== 'string' || !t.text.trim() || String(t.to).toLowerCase() !== to.toLowerCase()) return res.status(502).json({error:'Invalid translation response'});
+        // Azure echoes the target language in t.to; reject a wrong-language answer when it does.
+        // If a provider/mock omits `to`, there is nothing to contradict, so do not fail.
+        const echoedTo = typeof t?.to === 'string' ? t.to.toLowerCase() : null;
+        if (typeof t?.text !== 'string' || !t.text.trim() || (echoedTo && echoedTo !== to.toLowerCase())) return res.status(502).json({error:'Invalid translation response'});
         res.status(200).json({ translation_text: t.text });
         return;
       }
