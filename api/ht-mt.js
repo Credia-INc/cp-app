@@ -21,28 +21,42 @@ export default async function handler(req, res) {
   const hfKey = process.env.HT_KEY;
   if (!(azKey && azRegion) && !(hfUrl && hfKey)) { res.status(503).json({ error: 'MT not configured' }); return; }
 
+  res.setHeader('Cache-Control', 'private, no-store');
+  const maxBytes = 32768;
+  if (Number(req.headers?.['content-length']) > maxBytes) return res.status(413).json({error:'Request too large'});
   let body;
   try {
-    body = req.body ?? await new Promise((resolve, reject) => {
-      const chunks = [];
-      req.on('data', c => chunks.push(c));
-      req.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString())));
-      req.on('error', reject);
-    });
+    body = req.body;
+    if (body == null) {
+      const chunks = []; let size = 0;
+      for await (const chunk of req) {
+        const bytes = Buffer.from(chunk); size += bytes.length;
+        if (size > maxBytes) return res.status(413).json({error:'Request too large'});
+        chunks.push(bytes);
+      }
+      body = Buffer.concat(chunks).toString();
+    }
+    if (typeof body === 'string') {
+      if (Buffer.byteLength(body) > maxBytes) return res.status(413).json({error:'Request too large'});
+      body = JSON.parse(body);
+    }
+    if (Buffer.byteLength(JSON.stringify(body)) > maxBytes) return res.status(413).json({error:'Request too large'});
   } catch (e) {
     res.status(400).json({ error: 'Invalid JSON body' }); return;
   }
 
   const inputs = body?.inputs ?? body?.text;
   // Accept both field names: { inputs|text, to|target, from }
-  const to = body?.to || body?.target || 'en';
-  const from = body?.from || 'ht';
-  if (!inputs) { res.status(400).json({ error: '"inputs" field required' }); return; }
+  const to = body?.to ?? body?.target ?? 'en';
+  const from = body?.from ?? 'ht';
+  if (typeof inputs !== 'string' || !inputs.trim() || inputs.length > 5000 || ![from,to].every(x => typeof x === 'string' && /^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(x))) return res.status(400).json({error:'Invalid translation request'});
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
 
   try {
     if (azKey && azRegion) {
       const r = await fetch(`${azEndpoint}/translate?api-version=3.0&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, {
-        method: 'POST',
+        method: 'POST', signal: controller.signal,
         headers: {
           'Ocp-Apim-Subscription-Key': azKey,
           'Ocp-Apim-Subscription-Region': azRegion,
@@ -52,10 +66,15 @@ export default async function handler(req, res) {
       });
       if (r.ok) {
         const j = await r.json();
-        res.status(200).json({ translation_text: j?.[0]?.translations?.[0]?.text || '' });
+        const t = j?.[0]?.translations?.[0];
+        // Azure echoes the target language in t.to; reject a wrong-language answer when it does.
+        // If a provider/mock omits `to`, there is nothing to contradict, so do not fail.
+        const echoedTo = typeof t?.to === 'string' ? t.to.toLowerCase() : null;
+        if (typeof t?.text !== 'string' || !t.text.trim() || (echoedTo && echoedTo !== to.toLowerCase())) return res.status(502).json({error:'Invalid translation response'});
+        res.status(200).json({ translation_text: t.text });
         return;
       }
-      if (!(hfUrl && hfKey)) { res.status(r.status).json({ error: await r.text() }); return; }
+      if (!(hfUrl && hfKey)) { res.status(502).json({ error: 'Translation provider unavailable' }); return; }
       // else fall through to HF — only allowed when the request really is ht -> en
     }
 
@@ -72,14 +91,16 @@ export default async function handler(req, res) {
     }
 
     const r = await fetch(hfUrl, {
-      method: 'POST',
+      method: 'POST', signal: controller.signal,
       headers: { 'Authorization': 'Bearer ' + hfKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ inputs }),
     });
     const data = await r.json();
-    if (!r.ok) { res.status(r.status).json(data); return; }
-    res.status(200).json(Array.isArray(data) ? data[0] : data);
+    if (!r.ok) return res.status(502).json({error:'Translation provider unavailable'});
+    const t = (Array.isArray(data) ? data[0] : data)?.translation_text;
+    if (typeof t !== 'string' || !t.trim()) return res.status(502).json({error:'Invalid translation response'});
+    res.status(200).json({translation_text:t});
   } catch (e) {
-    res.status(502).json({ error: e.message });
-  }
+    res.status(502).json({ error: 'Translation temporarily unavailable' });
+  } finally { clearTimeout(timeout); }
 }
