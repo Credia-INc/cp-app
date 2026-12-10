@@ -52,8 +52,8 @@ jobs:
       - name: Two-Way — passage automatique
         run: node --test tests/twoway-handoff.test.cjs
 
-      - name: MT reliability
-        run: node --test tests/ht-mt-reliability.test.cjs
+      - name: Latency recorder
+        run: node --test tests/latency-recorder.test.cjs
 
       - name: ASR — limites et confidentialité
         run: node --test tests/ht-asr-hardening.test.cjs
