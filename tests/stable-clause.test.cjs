@@ -25,3 +25,10 @@ test('decimal does not create a boundary',()=>{
  const s=createSegmenter({stableMs:0});
  assert.deepEqual(s.push('The value is 3.14'),[]);
 });
+
+test('whitespace and canonical accents do not invalidate spoken prefix',()=>{
+ const s=createSegmenter({stableMs:0});
+ assert.deepEqual(s.push('Bonjou.  Mèsi.'),[{index:1,text:'Bonjou. Mèsi.'}]);
+ assert.deepEqual(s.push('Bonjou.\tMe\u0300si.\nN a wè.',{final:true}),[{index:2,text:'N a wè.'}]);
+ assert.equal(s.status().blocked,false);
+});
