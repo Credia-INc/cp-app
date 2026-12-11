@@ -6,7 +6,7 @@ function createSegmenter({stableMs=450,clock=()=>performance.now()}={}){
  let committed='',candidate='',since=0,index=0,blocked=false,ended=false;
  function push(value,{final=false}={}){
   if(ended||blocked||typeof value!=='string')return [];
-  const text=value.trim();
+  const text=value.normalize('NFC').replace(/\s+/gu,' ').trim();
   if(!text)return [];
   if(committed&&text!==committed&&!text.startsWith(committed+' ')){blocked=true;return [];}
   const tail=text.slice(committed.length).trimStart();
