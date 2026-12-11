@@ -304,53 +304,58 @@
    * ──────────────────────────────────────────────────────────────────── */
   function playBytes(buf, mime) {
     return new Promise((resolve) => {
+      let a, url, guard, veille, done = false, lastPosition = 0, lastProgress = 0;
+      const finish = (abort = false) => {
+        if (done) return;
+        done = true;
+        clearInterval(guard);
+        clearTimeout(veille);
+        if (a) {
+          a.onended = null;
+          a.onerror = null;
+          if (abort) {
+            try { a.pause(); } catch (_) {}
+          }
+        }
+        try { duckVoices(false); } catch (_) {}
+        if (url) { try { URL.revokeObjectURL(url); } catch (_) {} }
+        resolve();
+      };
       try {
         if (!buf || !buf.byteLength) return resolve();
-        const a = ensureAudioEl();
-        const url = URL.createObjectURL(new Blob([buf], { type: mime || 'audio/mpeg' }));
-
-        // Garde-fou : si la fin de lecture n'est jamais signalée, la file
-        // resterait bloquée et plus aucune phrase ne serait prononcée du
-        // reste de la session. On libère au plus tard après 30 secondes.
-        let done = false;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          duckVoices(false);                      // la vraie voix reprend son volume
-          try { URL.revokeObjectURL(url); } catch (_) {}
-          clearTimeout(guard);
-          resolve();
-        };
-        /* Le garde-fou etait a 30 secondes. Trop long : la file etant
-         * serielle, une seule lecture qui ne se termine jamais rendait
-         * l'application muette pendant une demi-minute — et comme les
-         * phrases s'enchainent, elle paraissait muette tout court. On
-         * libere apres 10 secondes, ce qui depasse largement la duree
-         * d'une phrase traduite. */
-        const guard = setTimeout(() => {
-          diagAudio('lecture jamais terminee', a);
-          finish();
-        }, 10000);
-
-        /* Si la lecture n'a meme pas commence au bout d'une seconde et
-         * demie, ce n'est pas de la lenteur : c'est un blocage. On le note
-         * pour que le bandeau puisse le dire, au lieu de laisser
-         * l'utilisateur devant un silence sans explication. */
-        const veille = setTimeout(() => {
-          if (a.paused || !a.currentTime) diagAudio('lecture bloquee', a);
-        }, 1500);
-        const finishAvecVeille = () => { clearTimeout(veille); finish(); };
-
-        duckVoices(true);                         // la vraie voix passe dessous
+        a = ensureAudioEl();
+        url = URL.createObjectURL(new Blob([buf], { type: mime || 'audio/mpeg' }));
+        duckVoices(true);
         a.src = url;
-        a.onended = finishAvecVeille;
-        a.onerror = () => { diagAudio('erreur de lecture', a); finishAvecVeille(); };
+        lastPosition = a.currentTime || 0;
+        lastProgress = performance.now();
+        a.onended = () => finish();
+        a.onerror = () => { if (!done) { diagAudio('erreur de lecture', a); finish(true); } };
+        // A progressing long utterance is not a stalled utterance.
+        guard = setInterval(() => {
+          if (done) return;
+          const now = performance.now();
+          if (a.ended) return finish();
+          const position = a.currentTime;
+          if (Number.isFinite(position) && position > lastPosition + 0.01) {
+            lastPosition = position;
+            lastProgress = now;
+          }
+          if (now - lastProgress >= 10000) {
+            diagAudio('lecture sans progression', a);
+            finish(true);
+          }
+        }, 500);
+        veille = setTimeout(() => {
+          if (!done && (a.paused || !a.currentTime)) diagAudio('lecture bloquee', a);
+        }, 1500);
         const p = a.play();
         if (p && p.catch) p.catch((e) => {
+          if (done) return;
           diagAudio('refus du navigateur : ' + (e && e.name), a);
-          finishAvecVeille();
+          finish(true);
         });
-      } catch (_) { resolve(); }
+      } catch (_) { finish(true); }
     });
   }
 
