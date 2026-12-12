@@ -83,7 +83,15 @@ test('both live audio engines avoid French substitution and use POST body for Cr
   const remote = fs.readFileSync(path.join(__dirname, '..', 'cp-remote.js'), 'utf8');
   const meet = fs.readFileSync(path.join(__dirname, '..', 'cp-meet.js'), 'utf8');
   assert.doesNotMatch(remote, /ht:\s*'fr-CA-JeanNeural'/);
-  assert.match(remote, /if \(state\.myLang === 'ht'\) \{/);
+  const start = remote.indexOf('function speakTranslation(m)');
+  const end = remote.indexOf('function setLanguage(', start);
+  assert.ok(start >= 0 && end > start);
+  const speak = remote.slice(start, end);
+  assert.match(speak, /const lang = state\.myLang;/);
+  assert.match(speak, /m\.translations\?\.\[lang\]/);
+  assert.match(speak, /if \(m\.voiceId && lang !== 'ht'\)/);
+  assert.match(speak, /if \(lang === 'ht'\) \{[\s\S]*?fetch\(HT_TTS_URL,[\s\S]*?if \(!r\.ok\)[\s\S]*?return;[\s\S]*?src\.start\(0\);\s*return;/);
+  assert.match(speak, /TTS_VOICES\[lang\]/);
   assert.match(remote, /fetch\(HT_TTS_URL, \{\s*method: 'POST'/);
   assert.match(meet, /fetch\(HT_TTS, \{\s*method: 'POST'/);
   assert.doesNotMatch(meet, /\?text=/);
