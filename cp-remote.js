@@ -417,7 +417,8 @@
 
   function speakTranslation(m) {
     if (!state.ttsEnabled) return;
-    const text = m.translations?.[state.myLang];
+    const lang = state.myLang;
+    const text = m.translations?.[lang];
     if (!text) return;
 
     // Queue TTS so overlapping utterances play in order
@@ -425,7 +426,7 @@
       try {
         const ctx = getAudioCtx(); // always use pre-unlocked AudioContext
           // Speaker's own cloned voice (sent only when the speaker opted in)
-          if (m.voiceId && state.myLang !== 'ht') {
+          if (m.voiceId && lang !== 'ht') {
             try {
               const pr = await fetch(VOICE_TTS_URL, {
                 method: 'POST',
@@ -443,7 +444,7 @@
               }
             } catch (_) { /* fall back to the standard voice below */ }
           }
-          if (state.myLang === 'ht') {
+          if (lang === 'ht') {
             // Never pronounce Haitian Creole using a French Azure voice.
             const r = await fetch(HT_TTS_URL, {
               method: 'POST',
@@ -466,7 +467,7 @@
           }
           // Azure TTS REST API — bypass SDK's internal AudioContext (which starts suspended)
           const creds = await getAzureToken();
-          const voice = TTS_VOICES[state.myLang] || 'en-US-GuyNeural';
+          const voice = TTS_VOICES[lang] || 'en-US-GuyNeural';
           const escaped = text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
           const ssml = `<speak version='1.0' xml:lang='en-US'><voice name='${voice}'>${escaped}</voice></speak>`;
           const r = await fetch(`https://${creds.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
