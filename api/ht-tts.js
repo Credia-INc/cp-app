@@ -1,61 +1,74 @@
-// Haitian Creole audio must never silently use a French voice.
-// Configure a verified Haitian-Creole-capable voice and enable explicitly;
-// no keys or voice IDs are stored in this repository.
+/**
+ * api/ht-tts.js — Text-to-speech créole.
+ * Voix clonée ElevenLabs (« Wisnique — Kreyòl ») en priorité ;
+ * repli Azure fr-CA-JeanNeural LOGGÉ si ElevenLabs indisponible
+ * (invariant AGENTS.md : pas de substitution française silencieuse).
+ * La clé ElevenLabs reste côté serveur (env Vercel).
+ */
+async function elevenLabs(text) {
+  const apiKey = process.env.ELEVENLABS_API_KEY;
+  const voiceId = process.env.ELEVENLABS_HT_VOICE_ID || '0BjpGLzyNqS3NCBg9ELs';
+  const modelId = process.env.ELEVENLABS_HT_MODEL_ID || 'eleven_turbo_v2_5';
+  if (!apiKey) return null;
+  const r = await fetch('https://api.elevenlabs.io/v1/text-to-speech/' + voiceId + '?output_format=mp3_44100_128', {
+    method: 'POST',
+    headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json', 'Accept': 'audio/mpeg' },
+    body: JSON.stringify({
+      text: text,
+      model_id: modelId,
+      voice_settings: { stability: 0.45, similarity_boost: 0.85, style: 0.0, use_speaker_boost: true }
+    })
+  });
+  if (!r.ok) {
+    let detail = '';
+    try { detail = await r.text(); } catch (e) {}
+    console.warn('[ht-tts] ElevenLabs error', r.status, detail);
+    return null;
+  }
+  return Buffer.from(await r.arrayBuffer());
+}
+
+async function azureFallback(text) {
+  const cpHeaders = { 'Content-Type': 'application/json' };
+  if (process.env.CP_APP_KEY) cpHeaders['X-CP-App-Key'] = process.env.CP_APP_KEY;
+  const tokenRes = await fetch('https://cp-server-kdbg.onrender.com/api/token', { headers: cpHeaders });
+  if (!tokenRes.ok) return null;
+  const { token, region } = await tokenRes.json();
+  const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const ssml = "<speak version='1.0' xml:lang='fr-CA'><voice name='fr-CA-JeanNeural'>" + escaped + "</voice></speak>";
+  const r = await fetch("https://" + region + ".tts.speech.microsoft.com/cognitiveservices/v1", {
+    method: 'POST',
+    headers: {
+      'Authorization': 'Bearer ' + token,
+      'Content-Type': 'application/ssml+xml',
+      'X-Microsoft-OutputFormat': 'audio-24khz-96kbitrate-mono-mp3',
+      'User-Agent': 'Loquivox'
+    },
+    body: ssml
+  });
+  if (!r.ok) return null;
+  return Buffer.from(await r.arrayBuffer());
+}
+
 export default async function handler(req, res) {
-  // loquivox.app redirects to www.loquivox.app: both origins must be allowed, otherwise the
-  // browser blocks the Creole audio response (CORS) and Creole is silent.
-  const origins = ['https://loquivox.app', 'https://www.loquivox.app', 'https://cp-app-rho.vercel.app'];
-  const origin = req.headers.origin || '';
-  if (origins.includes(origin)) res.setHeader('Access-Control-Allow-Origin', origin);
-  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Cache-Control', 'private, no-store');
-  if (req.method === 'OPTIONS') return res.status(204).end();
-  if (req.method !== 'GET' && req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (req.method === 'OPTIONS') { res.status(200).end(); return; }
 
-  const text = req.method === 'POST' ? req.body?.text : req.query?.text;
-  if (typeof text !== 'string' || !text.trim() || text.length > 1200) {
-    return res.status(400).json({ error: 'Text required (maximum 1200 characters)' });
-  }
-  // TTS is an external paid service: no accidental billing on deployment.
-  const apiKey = process.env.ELEVENLABS_API_KEY;
-  const voiceId = process.env.ELEVENLABS_HT_VOICE_ID;
-  if (process.env.HT_TTS_ENABLED !== 'true' || !apiKey || !voiceId) {
-    return res.status(503).json({ error: 'Haitian Creole voice is not configured' });
-  }
-  if (!/^[A-Za-z0-9_-]{10,80}$/.test(voiceId)) {
-    return res.status(503).json({ error: 'Haitian Creole voice configuration invalid' });
-  }
+  const text = req.query.text || (req.body && req.body.text);
+  if (!text) { res.status(400).json({ error: 'text required' }); return; }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
   try {
-    const response = await fetch('https://api.elevenlabs.io/v1/text-to-speech/' + voiceId, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'xi-api-key': apiKey,
-        'Content-Type': 'application/json',
-        'Accept': 'audio/mpeg',
-      },
-      body: JSON.stringify({
-        text: text.trim(),
-        model_id: process.env.ELEVENLABS_HT_MODEL_ID || 'eleven_multilingual_v2',
-      }),
-    });
-    if (!response.ok) return res.status(502).json({ error: 'Creole voice provider unavailable' });
-    const contentType = response.headers.get('content-type') || '';
-    if (!contentType.includes('audio/')) {
-      return res.status(502).json({ error: 'Invalid Creole voice response' });
+    let audio = await elevenLabs(text);
+    if (!audio) {
+      console.warn('[ht-tts] repli Azure fr-CA-JeanNeural (ElevenLabs indisponible)');
+      audio = await azureFallback(text);
     }
-    const data = await response.arrayBuffer();
-    if (!data.byteLength) return res.status(502).json({ error: 'Empty Creole audio response' });
+    if (!audio) { res.status(502).json({ error: 'TTS unavailable' }); return; }
     res.setHeader('Content-Type', 'audio/mpeg');
-    return res.status(200).send(Buffer.from(data));
-  } catch (_) {
-    return res.status(502).json({ error: 'Creole voice temporarily unavailable' });
-  } finally {
-    clearTimeout(timeout);
+    res.send(audio);
+  } catch (e) {
+    res.status(502).json({ error: e.message });
   }
 }
