@@ -466,10 +466,12 @@
             return;
           }
           // Azure TTS REST API — bypass SDK's internal AudioContext (which starts suspended)
+          const voice = Object.hasOwn(TTS_VOICES, lang) ? TTS_VOICES[lang] : null;
+          if (!voice) { console.warn('[CPRemote] TTS language unavailable'); resolve(); return; }
+          const locale = voice.split('-').slice(0, 2).join('-');
           const creds = await getAzureToken();
-          const voice = TTS_VOICES[lang] || 'en-US-GuyNeural';
           const escaped = text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-          const ssml = `<speak version='1.0' xml:lang='en-US'><voice name='${voice}'>${escaped}</voice></speak>`;
+          const ssml = `<speak version='1.0' xml:lang='${locale}'><voice name='${voice}'>${escaped}</voice></speak>`;
           const r = await fetch(`https://${creds.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
             method: 'POST',
             headers: {
