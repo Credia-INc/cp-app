@@ -420,7 +420,7 @@
     return new Promise((resolve) => {
       let done = false;
       let timer;
-      const finish = (failed) => {
+      const finish = (failed, startFailed = false) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
@@ -428,11 +428,11 @@
         if (failed) { try { source.stop(); } catch (_) {} }
         try { source.disconnect(); } catch (_) {}
         if (failed) console.warn('[CPRemote] Playback interrupted');
-        resolve();
+        resolve(!startFailed);
       };
       source.onended = () => finish(false);
       timer = setTimeout(() => finish(true), source.buffer.duration * 1000 + 2000);
-      try { source.start(0); } catch (_) { finish(true); }
+      try { source.start(0); } catch (_) { finish(true, true); }
     });
   }
 
@@ -459,9 +459,10 @@
                 const psrc = ctx.createBufferSource();
                 psrc.buffer = pdec;
                 psrc.connect(ctx.destination);
-                await playRemoteSource(psrc);
-                resolve();
-                return;
+                if (await playRemoteSource(psrc)) {
+                  resolve();
+                  return;
+                }
               }
             } catch (_) { /* fall back to the standard voice below */ }
           }
