@@ -63,8 +63,12 @@ export default async function handler(req, res) {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify([{ Text: inputs }]),
+      }).catch(error => {
+        // Preserve the shared deadline; only recover transport failures for the configured ht->en fallback.
+        if (controller.signal.aborted || !hfUrl || !hfKey || from.toLowerCase() !== 'ht' || to.toLowerCase() !== 'en') throw error;
+        return null;
       });
-      if (r.ok) {
+      if (r?.ok) {
         const j = await r.json();
         const t = j?.[0]?.translations?.[0];
         // Azure echoes the target language in t.to; reject a wrong-language answer when it does.
