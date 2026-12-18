@@ -72,3 +72,25 @@ test('HF still returns a changed translation',async()=>{
  const r = await invoke('ht','en',fixtures.ht,fixtures.en,{hf:true});
  assert.equal(r.status,200); assert.equal(r.body.translation_text,fixtures.en);
 });
+
+test('review regressions: uppercase and unpunctuated CJK phrases are not entities',async()=>{
+ for (const text of ['WE NEED HELP NOW','我们今天需要帮助','今日は助けが必要です']) {
+  const r = await invoke('ht','en',text,text);
+  assert.equal(r.status,502,text); assert.equal(r.body.error,'translation_source_echo');
+ }
+ for (const text of ['United Nations Headquarters','東京','北京','UNESCO']) {
+  const r = await invoke('ht','en',text,text);
+  assert.equal(r.status,200,text);
+ }
+});
+test('Azure target metadata is mandatory, including when text differs',async()=>{
+ for (const target of [undefined,null,'',17,{},'zz']) {
+  const handler = vm.runInNewContext(source+';handler',{Buffer,AbortController,setTimeout,clearTimeout,
+   process:{env:{AZURE_TRANSLATOR_KEY:'fake',AZURE_TRANSLATOR_REGION:'fake'}},
+   fetch:async()=>({ok:true,json:async()=>[{translations:[{text:'Bonjou',to:target}]}]})});
+  let status,body;
+  await handler({method:'POST',body:{inputs:'Hello',from:'en',to:'ht'}},
+   {setHeader(){},status(s){status=s;return this},json(b){body=b;return this}});
+  assert.equal(status,502); assert.equal(body.translation_text,undefined);
+ }
+});
