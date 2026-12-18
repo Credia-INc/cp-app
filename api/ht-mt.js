@@ -50,6 +50,9 @@ export default async function handler(req, res) {
   const to = body?.to ?? body?.target ?? 'en';
   const from = body?.from ?? 'ht';
   if (typeof inputs !== 'string' || !inputs.trim() || inputs.length > 5000 || ![from,to].every(x => typeof x === 'string' && /^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(x))) return res.status(400).json({error:'Invalid translation request'});
+  // Never echo the source back as a translation: from === to (including the
+  // default from='ht' with to='ht') is a caller error, not a result.
+  if (String(from).toLowerCase() === String(to).toLowerCase()) return res.status(400).json({error:'Source and target languages must differ', requested_from: from, requested_target: to});
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
 
