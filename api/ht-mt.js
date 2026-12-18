@@ -1,3 +1,19 @@
+// Conservative echo guard, not language identification. Short names, numbers and
+// identifiers can legitimately survive translation. Longer prose or a sentence
+// must not be presented as translated when the provider only repeats the input.
+function isSourceEcho(input, output) {
+  const normalize = value => value.normalize('NFC').trim().replace(/\s+/gu, ' ');
+  const source = normalize(input);
+  if (source !== normalize(output)) return false;
+  if (/^(?:https?:\/\/|www\.)\S+$/iu.test(source) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(source)) return false;
+  const words = source.match(/\p{L}[\p{L}\p{M}'’-]*/gu) || [];
+  const letters = (source.match(/\p{L}/gu) || []).length;
+  if (words.length && !/[.!?。！？؟।]/u.test(source) && words.every(word => /^\p{Lu}/u.test(word))) return false;
+  // Thai prose commonly has neither spaces nor a terminal full stop.
+  const unsegmentedThai = letters >= 12 && /\p{Script=Thai}/u.test(source);
+  return unsegmentedThai || words.length >= 3 || (letters >= 6 && /[.!?。！？؟।]/u.test(source));
+}
+
 /**
  * Vercel serverless proxy: Haitian Creole -> target-language machine translation.
  * Provider order:
@@ -78,6 +94,7 @@ export default async function handler(req, res) {
         // If a provider/mock omits `to`, there is nothing to contradict, so do not fail.
         const echoedTo = typeof t?.to === 'string' ? t.to.toLowerCase() : null;
         if (typeof t?.text !== 'string' || !t.text.trim() || (echoedTo && echoedTo !== to.toLowerCase())) return res.status(502).json({error:'Invalid translation response'});
+        if (isSourceEcho(inputs, t.text)) return res.status(502).json({error:'translation_source_echo', requested_from:from, requested_target:to});
         res.status(200).json({ translation_text: t.text });
         return;
       }
@@ -106,6 +123,7 @@ export default async function handler(req, res) {
     if (!r.ok) return res.status(502).json({error:'Translation provider unavailable'});
     const t = (Array.isArray(data) ? data[0] : data)?.translation_text;
     if (typeof t !== 'string' || !t.trim()) return res.status(502).json({error:'Invalid translation response'});
+    if (isSourceEcho(inputs, t)) return res.status(502).json({error:'translation_source_echo', requested_from:from, requested_target:to});
     res.status(200).json({translation_text:t});
   } catch (e) {
     res.status(502).json({ error: 'Translation temporarily unavailable' });
