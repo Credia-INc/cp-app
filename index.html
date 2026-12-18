@@ -1509,7 +1509,7 @@ async function startHtTurn(side, sessionId){
         const {text} = await asr.json();
         if(!live()) return;
         if(typeof text !== 'string' || !text.trim()) throw new Error('No speech recognized');
-        const mt = await fetch('/api/ht-mt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inputs:text,to:target}),signal:turn.controller.signal});
+        const mt = await fetch('/api/ht-mt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inputs:text,from:'ht',to:target}),signal:turn.controller.signal});
         if(!mt.ok) throw new Error('Creole translation unavailable');
         const {translation_text:translated} = await mt.json();
         if(!live()) return;
@@ -1556,18 +1556,24 @@ async function startListening(){
     try{
       const tk = await getCpToken();
       if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListening) return;
-      const speechConfig = tk.isKey
-        ? SpeechSDK.SpeechTranslationConfig.fromSubscription(tk.token, tk.region)
-        : SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
-      speechConfig.speechRecognitionLanguage = LANG_SPEECH[currentLangA.name] || 'en-US';
+      const sourceLang = LANG_TRANS[currentLangA.name];
       const targetLang = LANG_TRANS[currentLangB.name] || 'fr';
+      const configType = targetLang === 'ht' ? SpeechSDK.SpeechConfig : SpeechSDK.SpeechTranslationConfig;
+      const speechConfig = tk.isKey
+        ? configType.fromSubscription(tk.token, tk.region)
+        : configType.fromAuthorizationToken(tk.token, tk.region);
+      speechConfig.speechRecognitionLanguage = LANG_SPEECH[currentLangA.name];
       // HT input uses startHtTurn; Azure handles other source languages.
       const azureTargetLang = targetLang;
-      speechConfig.addTargetLanguage(azureTargetLang);
+      if(targetLang !== 'ht') speechConfig.addTargetLanguage(azureTargetLang);
 
       const audioConfig = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
-      azureRecognizer = new SpeechSDK.TranslationRecognizer(speechConfig, audioConfig);
+      azureRecognizer = targetLang === 'ht'
+        ? new SpeechSDK.SpeechRecognizer(speechConfig, audioConfig)
+        : new SpeechSDK.TranslationRecognizer(speechConfig, audioConfig);
       const activeRecognizer = azureRecognizer;
+      const live = ()=>twoWayAutoRunning && sessionId === twoWaySessionId && azureRecognizer === activeRecognizer;
+      let mtPending = false;
 
       // Show interim results as user speaks
       azureRecognizer.recognizing = (s, e) => {
@@ -1577,8 +1583,23 @@ async function startListening(){
       };
 
       // Final result with translation + TTS playback — keep listening after each phrase
-      azureRecognizer.recognized = (s, e) => {
+      azureRecognizer.recognized = async (s, e) => {
         if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListening || azureRecognizer !== activeRecognizer) return;
+        if(targetLang === 'ht'){
+          if(mtPending || e.result.reason !== SpeechSDK.ResultReason.RecognizedSpeech || !e.result.text) return;
+          mtPending = true;
+          const controller = new AbortController();
+          activeRecognizer.__lqMtController = controller;
+          try{
+            const translated = await window.CPTranslation.translate(e.result.text,sourceLang,'ht',controller.signal);
+            if(!live()) return;
+            document.getElementById('origA').textContent = e.result.text;
+            typeText('transA',translated);
+            stopListening();
+            speakCallTTS(translated,'ht',tk,()=>switchToSpeaker('B',sessionId));
+          }catch(error){ if(live()) failTwoWayRecognition(error,sessionId); }
+          return;
+        }
         if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech){
           const original = e.result.text;
           const translated = e.result.translations.get(azureTargetLang);
@@ -1613,6 +1634,7 @@ async function startListening(){
 function stopListening(){
   isListening=false;
   if(azureRecognizer){
+    azureRecognizer.__lqMtController?.abort();
     const old = azureRecognizer;
     azureRecognizer = null;
     try{ old.stopContinuousRecognitionAsync(()=>{ old.close(); }); }
@@ -1649,23 +1671,44 @@ async function startListeningB(){
     try{
       const tk = await getCpToken();
       if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListeningB) return;
-      const speechConfig = tk.isKey
-        ? SpeechSDK.SpeechTranslationConfig.fromSubscription(tk.token, tk.region)
-        : SpeechSDK.SpeechTranslationConfig.fromAuthorizationToken(tk.token, tk.region);
-      speechConfig.speechRecognitionLanguage = LANG_SPEECH[currentLangB.name] || 'fr-FR';
+      const sourceLang = LANG_TRANS[currentLangB.name];
       const targetLang = LANG_TRANS[currentLangA.name] || 'en';
+      const configType = targetLang === 'ht' ? SpeechSDK.SpeechConfig : SpeechSDK.SpeechTranslationConfig;
+      const speechConfig = tk.isKey
+        ? configType.fromSubscription(tk.token, tk.region)
+        : configType.fromAuthorizationToken(tk.token, tk.region);
+      speechConfig.speechRecognitionLanguage = LANG_SPEECH[currentLangB.name];
       const azureTargetLang = targetLang;
-      speechConfig.addTargetLanguage(azureTargetLang);
+      if(targetLang !== 'ht') speechConfig.addTargetLanguage(azureTargetLang);
 
       const audioConfig = SpeechSDK.AudioConfig.fromDefaultMicrophoneInput();
-      azureRecognizerB = new SpeechSDK.TranslationRecognizer(speechConfig, audioConfig);
+      azureRecognizerB = targetLang === 'ht'
+        ? new SpeechSDK.SpeechRecognizer(speechConfig, audioConfig)
+        : new SpeechSDK.TranslationRecognizer(speechConfig, audioConfig);
       const activeRecognizerB = azureRecognizerB;
+      const live = ()=>twoWayAutoRunning && sessionId === twoWaySessionId && azureRecognizerB === activeRecognizerB;
+      let mtPending = false;
 
       azureRecognizerB.recognizing = (s, e) => {
         if(e.result.text) document.getElementById('origB').innerHTML = e.result.text + '<span class="cursor-blink"></span>';
       };
-      azureRecognizerB.recognized = (s, e) => {
+      azureRecognizerB.recognized = async (s, e) => {
         if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListeningB || azureRecognizerB !== activeRecognizerB) return;
+        if(targetLang === 'ht'){
+          if(mtPending || e.result.reason !== SpeechSDK.ResultReason.RecognizedSpeech || !e.result.text) return;
+          mtPending = true;
+          const controller = new AbortController();
+          activeRecognizerB.__lqMtController = controller;
+          try{
+            const translated = await window.CPTranslation.translate(e.result.text,sourceLang,'ht',controller.signal);
+            if(!live()) return;
+            document.getElementById('origB').textContent = e.result.text;
+            typeText('transB',translated);
+            stopListeningB();
+            speakCallTTS(translated,'ht',tk,()=>switchToSpeaker('A',sessionId));
+          }catch(error){ if(live()) failTwoWayRecognition(error,sessionId); }
+          return;
+        }
         if(e.result.reason === SpeechSDK.ResultReason.TranslatedSpeech){
           const original = e.result.text;
           const translated = e.result.translations.get(azureTargetLang);
@@ -1688,6 +1731,7 @@ async function startListeningB(){
 function stopListeningB(){
   isListeningB=false;
   if(azureRecognizerB){
+    azureRecognizerB.__lqMtController?.abort();
     const old = azureRecognizerB;
     azureRecognizerB = null;
     try{ old.stopContinuousRecognitionAsync(()=>{ old.close(); }); }
@@ -4127,7 +4171,7 @@ function applyReportEdit(){
   document.addEventListener("click",_lqUnlock,true);
 })();
 </script>
-  <!-- Vraie voix créole clonée (ht-mt → ht-tts) : enveloppe speakCallTTS/speakConf -->
+  <!-- Traduction orientée ; la synthèse reste dans CPAudio (cp-meet.js). -->
 <script src="cp-kreyol.js"></script>
 </body>
 </html>
