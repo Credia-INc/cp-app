@@ -446,6 +446,27 @@
     vi: 'vi-VN-NamMinhNeural',
   };
 
+  // Revue ChatGPT: bound playback completion, including missing onended.
+  function playRemoteSource(source) {
+    return new Promise((resolve) => {
+      let done = false;
+      let timer;
+      const finish = (failed, startFailed = false) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        source.onended = null;
+        if (failed) { try { source.stop(); } catch (_) {} }
+        try { source.disconnect(); } catch (_) {}
+        if (failed) console.warn('[CPRemote] Playback interrupted');
+        resolve(!startFailed);
+      };
+      source.onended = () => finish(false);
+      timer = setTimeout(() => finish(true), source.buffer.duration * 1000 + 2000);
+      try { source.start(0); } catch (_) { finish(true, true); }
+    });
+  }
+
   function speakTranslation(m) {
     if (!state.ttsEnabled) return;
     const lang = state.myLang;
@@ -469,9 +490,10 @@
                 const psrc = ctx.createBufferSource();
                 psrc.buffer = pdec;
                 psrc.connect(ctx.destination);
-                psrc.onended = resolve;
-                psrc.start(0);
-                return;
+                if (await playRemoteSource(psrc)) {
+                  resolve();
+                  return;
+                }
               }
             } catch (_) { /* fall back to the standard voice below */ }
           }
@@ -492,15 +514,15 @@
             const src = ctx.createBufferSource();
             src.buffer = decoded;
             src.connect(ctx.destination);
-            src.onended = resolve;
-            src.start(0);
+            await playRemoteSource(src);
+            resolve();
             return;
           }
           // Azure TTS REST API — bypass SDK's internal AudioContext (which starts suspended)
-          const creds = await getAzureToken();
-          const voice = TTS_VOICES[lang];
-          if (!voice) { console.warn('[CPRemote] Unsupported TTS language:', lang); resolve(); return; }
+          const voice = Object.hasOwn(TTS_VOICES, lang) ? TTS_VOICES[lang] : null;
+          if (!voice) { console.warn('[CPRemote] TTS language unavailable'); resolve(); return; }
           const locale = voice.split('-').slice(0, 2).join('-');
+          const creds = await getAzureToken();
           const escaped = text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
           const ssml = `<speak version='1.0' xml:lang='${locale}'><voice name='${voice}'>${escaped}</voice></speak>`;
           const r = await fetch(`https://${creds.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
@@ -519,8 +541,8 @@
           const src = ctx.createBufferSource();
           src.buffer = decoded;
           src.connect(ctx.destination);
-          src.onended = resolve;
-          src.start(0);
+          await playRemoteSource(src);
+          resolve();
       } catch (err) {
         console.warn('[CPRemote] TTS error:', err);
         resolve();

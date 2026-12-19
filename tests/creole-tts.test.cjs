@@ -90,7 +90,7 @@ test('both live audio engines avoid French substitution and use POST body for Cr
   assert.match(speak, /const lang = state\.myLang;/);
   assert.match(speak, /m\.translations\?\.\[lang\]/);
   assert.match(speak, /if \(m\.voiceId && lang !== 'ht'\)/);
-  assert.match(speak, /if \(lang === 'ht'\) \{[\s\S]*?fetch\(HT_TTS_URL,[\s\S]*?if \(!r\.ok\)[\s\S]*?return;[\s\S]*?src\.start\(0\);\s*return;/);
+  assert.match(speak, /if \(lang === 'ht'\) \{[\s\S]*?fetch\(HT_TTS_URL,[\s\S]*?if \(!r\.ok\)[\s\S]*?return;[\s\S]*?await playRemoteSource\(src\);\s*resolve\(\);\s*return;/);
   assert.match(speak, /TTS_VOICES\[lang\]/);
   assert.match(remote, /fetch\(HT_TTS_URL, \{\s*method: 'POST'/);
   assert.match(meet, /fetch\(HT_TTS, \{\s*method: 'POST'/);
@@ -119,4 +119,23 @@ test('remote voice selection covers all non-Creole destinations, including Manda
     }
     assert.doesNotMatch(source, /TTS_VOICES\[lang\]\s*\|\|\s*'en-US/);
   }
+});
+
+test('Remote playback helper preserves start and cloned voice fallback', async () => {
+  const remote = fs.readFileSync(path.join(__dirname, '..', 'cp-remote.js'), 'utf8');
+  const helper = remote.slice(remote.indexOf('function playRemoteSource('), remote.indexOf('function speakTranslation('));
+  const timers = [];
+  const ctx = {setTimeout: fn => (timers.push(fn), timers.length), clearTimeout: () => {}, console: {warn() {}}};
+  vm.runInNewContext(helper + '\nthis.play = playRemoteSource;', ctx);
+  for (const mode of ['ended', 'timeout', 'throw']) {
+    let stopped = 0, disconnected = 0;
+    const source = {buffer:{duration:1}, start(){if(mode==='throw') throw Error('start');}, stop(){stopped++;}, disconnect(){disconnected++;}};
+    const pending = ctx.play(source);
+    if(mode==='ended') source.onended();
+    if(mode==='timeout') timers.at(-1)();
+    assert.equal(await pending, mode !== 'throw');
+    assert.equal(disconnected, 1);
+    assert.equal(stopped, mode === 'ended' ? 0 : 1);
+  }
+  assert.match(remote, /if \(await playRemoteSource\(psrc\)\) \{\s*resolve\(\);\s*return;/);
 });
