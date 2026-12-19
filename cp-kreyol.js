@@ -2,7 +2,7 @@
 // stays in cp-meet.js so a translation is never spoken or translated twice.
 (() => {
   'use strict';
-  const api = location.hostname === 'loquivox.app' || location.hostname === 'www.loquivox.app'
+  const api = ['loquivox.app', 'www.loquivox.app'].includes(window.location?.hostname)
     ? 'https://cp-app-rho.vercel.app' : '';
 
   async function post(path, body, type, field, signal) {
@@ -17,11 +17,33 @@
     return value.trim();
   }
 
-  function translate(inputs, from, to, signal) {
-    if (!from || !to || from === to) throw new Error('Select two different languages.');
-    return post('/api/ht-mt', JSON.stringify({ inputs, from, to }),
-      'application/json', 'translation_text', signal);
-  }
+  window.CPTranslation = {
+    async translate(text, from, to, signal) {
+      if (typeof text !== 'string' || !text.trim() || !from || !to || from === to)
+        throw new Error('Select different source and target languages');
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      if (signal?.aborted) abort();
+      else signal?.addEventListener('abort', abort, {once:true});
+      const timer = setTimeout(abort, 15000);
+      try {
+        const r = await fetch(api + '/api/ht-mt', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({inputs:text,from,to}), signal:controller.signal
+        });
+        if (!r.ok) throw new Error('Translation unavailable (' + r.status + ')');
+        const data = await r.json();
+        if (typeof data?.translation_text !== 'string' || !data.translation_text.trim())
+          throw new Error('Empty translation response');
+        if (controller.signal.aborted) throw new Error('Translation cancelled');
+        return data.translation_text;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+      }
+    }
+  };
+  const { translate } = window.CPTranslation;
 
   // Isolate per-language failures. Never copy another language into a missing slot.
   async function translateTurn(text, targets, signal) {

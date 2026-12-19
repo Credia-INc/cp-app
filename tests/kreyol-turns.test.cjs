@@ -36,8 +36,8 @@ function setup(fetch) {
   vm.runInNewContext(read('cp-kreyol.js'), {
     window, navigator: { mediaDevices }, SpeechSDK, location: { hostname: 'www.loquivox.app' },
     AbortController, Blob, MediaRecorder: Recorder, fetch,
-    setTimeout(fn, ms) { assert.equal(ms, 10000); timer = fn; },
-    clearTimeout() { timer = null; }
+    setTimeout(fn, ms) { if (ms === 15000) return 2; assert.equal(ms, 10000); timer = fn; return 1; },
+    clearTimeout(id) { if (id === 1) timer = null; }
   });
   return { ...window.CPKreyol, mediaDevices, stream, timeout: () => timer(),
     released: () => released, sdk: () => sdk };
@@ -132,5 +132,5 @@ test('failed text translation never speaks the source as Haitian Creole', async 
   h.sdk().recognized(null, { result: { reason: 1, text: 'Bonjour' } });
   await tick();
   assert.equal(failure.reason, 3);
-  assert.match(failure.errorDetails, /translation unavailable/);
+  assert.match(failure.errorDetails, /translation unavailable/i);
 });
