@@ -228,10 +228,10 @@
   const TTS_VOICES = {
     fr:'fr-FR-VivienneMultilingualNeural',   en:'en-US-GuyNeural',    es:'es-MX-JorgeNeural',
     de:'de-DE-ConradNeural', pt:'pt-BR-AntonioNeural', ar:'ar-SA-HamedNeural',
-    zh:'zh-CN-YunxiNeural',  ja:'ja-JP-KeitaNeural',   ko:'ko-KR-InJoonNeural',
+    zh:'zh-CN-YunxiNeural', 'zh-Hans':'zh-CN-YunxiNeural',  ja:'ja-JP-KeitaNeural',   ko:'ko-KR-InJoonNeural',
     ru:'ru-RU-DmitryNeural', hi:'hi-IN-MadhurNeural',  it:'it-IT-DiegoNeural',
     nl:'nl-NL-MaartenNeural',pl:'pl-PL-MarekNeural',   sv:'sv-SE-MattiasNeural',
-    tr:'tr-TR-AhmetNeural',  ht:'fr-CA-JeanNeural',    sw:'sw-KE-RafikiNeural',
+    tr:'tr-TR-AhmetNeural',      sw:'sw-KE-RafikiNeural',
     el:'el-GR-NestorasNeural', vi:'vi-VN-NamMinhNeural',
   };
   const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
@@ -303,6 +303,7 @@
    * aussi ce qui garantit qu'on ne parle jamais deux fois en même temps.
    * ──────────────────────────────────────────────────────────────────── */
   function playBytes(buf, mime) {
+    const allowed = arguments[2] || (() => true);
     return new Promise((resolve) => {
       let a, url, guard, veille, done = false, lastPosition = 0, lastProgress = 0;
       const finish = (abort = false) => {
@@ -322,7 +323,7 @@
         resolve();
       };
       try {
-        if (!buf || !buf.byteLength) return resolve();
+        if (!allowed() || !buf || !buf.byteLength) return resolve();
         a = ensureAudioEl();
         url = URL.createObjectURL(new Blob([buf], { type: mime || 'audio/mpeg' }));
         duckVoices(true);
@@ -334,6 +335,7 @@
         // A progressing long utterance is not a stalled utterance.
         guard = setInterval(() => {
           if (done) return;
+          if (!allowed()) return finish(true);
           const now = performance.now();
           if (a.ended) return finish();
           const position = a.currentTime;
@@ -397,18 +399,19 @@
   // passait par AudioContext, qui souffre du même blocage iOS que le SDK.
   const HT_TTS = 'https://cp-app-rho.vercel.app/api/ht-tts';
 
-  function speakCreole(text) {
+  function speakCreole(text, allowed = () => true) {
     ttsQueue = ttsQueue.then(async () => {
+      if (!allowed()) return;
       try {
         const r = await fetch(HT_TTS, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text }),
         });
-        if (!r.ok) { console.warn('[cp-meet] voix créole indisponible :', r.status); return; }
-        await playBytes(await r.arrayBuffer());
+        if (!r.ok) throw new Error('Kreyòl audio unavailable');
+        await playBytes(await r.arrayBuffer(), null, allowed);
       } catch (e) {
-        console.warn('[cp-meet] voix créole :', e && e.message);
+        if (allowed()) window.showToast?.('Kreyòl audio unavailable. Read the translation on screen.');
       }
     });
     return ttsQueue;
@@ -419,55 +422,69 @@
   // En cas d'échec on retombe sur la voix standard — jamais d'erreur bloquante.
   const VOICE_TTS = 'https://cp-app-rho.vercel.app/api/voice-tts';
 
-  function speakPersonal(text, lang, voiceId) {
+  function speakPersonal(text, lang, voiceId, allowed = () => true) {
     ttsQueue = ttsQueue.then(async () => {
+      if (!allowed()) return;
       try {
         const r = await fetch(VOICE_TTS, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text, voice_id: voiceId }),
         });
-        if (r.ok) { await playBytes(await r.arrayBuffer()); return; }
+        if (r.ok) { await playBytes(await r.arrayBuffer(), null, allowed); return; }
         console.warn('[cp-meet] voix personnelle indisponible :', r.status);
       } catch (e) {
         console.warn('[cp-meet] voix personnelle :', e && e.message);
       }
-      // Repli : voix standard. Non attendu (il se range lui-même dans la file),
-      // et sans anti-doublon puisque la phrase a déjà été enregistrée.
-      speakText(text, lang, null, true);
+      // Le repli appartient au même tour. Le réenfiler libérerait le micro
+      // trop tôt ou bloquerait la file si on attendait sa propre promesse.
+      await playStandard(text, lang, allowed);
     });
     return ttsQueue;
   }
 
   function speakText(text, lang, voiceId, sansDoublon) {
-    if (!text) return;
+    const allowed = arguments[4] || (() => true);
+    if (!allowed() || !text) return;
+    lang = String(lang || '').toLowerCase().split('-')[0];
+    if (lang !== 'ht' && !Object.prototype.hasOwnProperty.call(TTS_VOICES, lang)) {
+      diagAudio('voice language unavailable', null);
+      return;
+    }
     if (!sansDoublon && alreadySpoken(text)) return;
-    if (voiceId && String(lang || '').toLowerCase().split('-')[0] !== 'ht') return speakPersonal(text, lang, voiceId);
-    if (String(lang || '').toLowerCase().split('-')[0] === 'ht') return speakCreole(text);
-    if (!window.SpeechSDK) return;
-    ttsQueue = ttsQueue.then(() => new Promise(async (resolve) => {
-      try {
-        const { token, region } = await azureCreds();
-        const cfg = SpeechSDK.SpeechConfig.fromAuthorizationToken(token, region);
-        cfg.speechSynthesisVoiceName = TTS_VOICES[lang] || 'en-US-GuyNeural';
-        cfg.speechSynthesisOutputFormat =
-          SpeechSDK.SpeechSynthesisOutputFormat.Audio16Khz32KBitRateMonoMp3;
-
-        // audioConfig = null : Azure renvoie les octets au lieu de jouer
-        const synth = new SpeechSDK.SpeechSynthesizer(cfg, null);
-        // Chemin interne : cette fonction possede deja la file et la
-        // lecture. L'enveloppe posee sur le prototype doit s'effacer.
-        synth.__cpmInterne = true;
-        synth.speakTextAsync(text, (r) => {
-          synth.close();
-          playBytes(r && r.audioData).then(resolve);
-        }, (err) => { console.warn('[cp-meet] TTS:', err); synth.close(); resolve(); });
-      } catch (err) {
-        console.warn('[cp-meet] TTS init:', err && err.message);
-        resolve();
-      }
-    }));
+    if (voiceId && String(lang || '').toLowerCase().split('-')[0] !== 'ht') return speakPersonal(text, lang, voiceId, allowed);
+    if (String(lang || '').toLowerCase().split('-')[0] === 'ht') return speakCreole(text, allowed);
+    ttsQueue = ttsQueue.then(() => playStandard(text, lang, allowed));
     return ttsQueue; // Resolve only when single iOS-safe playback has finished.
+  }
+
+  async function playStandard(text, lang, allowed) {
+    if (!window.SpeechSDK || !allowed()) return;
+    let synth;
+    try {
+      const { token, region } = await azureCreds();
+      if (!allowed()) return;
+      const cfg = SpeechSDK.SpeechConfig.fromAuthorizationToken(token, region);
+      cfg.speechSynthesisVoiceName = TTS_VOICES[lang];
+      cfg.speechSynthesisOutputFormat = SpeechSDK.SpeechSynthesisOutputFormat.Audio16Khz32KBitRateMonoMp3;
+      // Le SDK fournit les octets. Seul le lecteur partagé produit le son.
+      synth = new SpeechSDK.SpeechSynthesizer(cfg, null);
+      synth.__cpmInterne = true;
+      const bytes = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Speech synthesis timeout')), 25000);
+        try {
+          synth.speakTextAsync(text, result => {
+            clearTimeout(timer);
+            resolve(result?.audioData);
+          }, error => { clearTimeout(timer); reject(error); });
+        } catch (error) { clearTimeout(timer); reject(error); }
+      });
+      if (allowed()) await playBytes(bytes, null, allowed);
+    } catch (err) {
+      diagAudio('synthèse indisponible', null);
+    } finally {
+      try { synth?.close(); } catch (_) {}
+    }
   }
 
   // Prononce la traduction reçue, dans la langue d'écoute de cet appareil
@@ -476,7 +493,9 @@
     if (S.ttsMuted) return;
     const lang = myLangFromRoster();
     const text = m && m.translations ? m.translations[lang] : null;
-    if (text) speakText(text, lang, m && m.voiceId);
+    const session = S.selfId;
+    const allowed = () => !S.ttsMuted && S.selfId === session && myLangFromRoster() === lang;
+    if (text) speakText(text, lang, m && m.voiceId, false, allowed);
   }
 
   /* ────────────────────────────────────────────────────────────────────
@@ -820,7 +839,7 @@
 
   const SPEAK_LANGS = [
     ['fr','fr-FR','Français'],       ['en','en-US','English'],
-    ['pt','pt-BR','Português'],['ht','fr-HT','Kreyòl ayisyen'], ['es','es-ES','Español'],
+    ['ht','ht-HT','Kreyòl ayisyen'], ['es','es-ES','Español'],
     ['de','de-DE','Deutsch'],        ['pt','pt-BR','Português'],
     ['ar','ar-SA','العربية'],        ['zh-Hans','zh-CN','中文'],
     ['ru','ru-RU','Русский'],        ['it','it-IT','Italiano'],
@@ -891,7 +910,7 @@
       el.onclick = () => { try { unlockAudio(); } catch (_) {} setTimeout(majBandeauLangue, 400); };
       (salle || document.body).appendChild(el);
     }
-    const c = chosenSpeak();
+    const c = { lang: S.myLang };
     const nom = (SPEAK_LANGS.find(r => r[0] === c.lang) || [,, c.lang])[2];
     const pret = !!(window.CPAudio && window.CPAudio.ready);
     // Si une lecture a echoue recemment, on dit pourquoi. Un silence sans
@@ -908,24 +927,12 @@
       + detail;
   }
 
-  /* Pourquoi le choix de langue s'applique desormais TOUJOURS.
-   *
-   * La premiere version ne l'appliquait que si le modal Remote Call etait
-   * encore ouvert au moment de l'appel. Condition fragile : le modal se
-   * referme souvent avant que create() ne s'execute, et l'on entre aussi
-   * dans une salle par un lien partage, sans passer par lui. Dans ces cas
-   * mapOpts retombe sur ses valeurs par defaut — lang 'en', speechLang
-   * 'en-US' — et Azure ecoute en anglais quoi que l'on ait choisi.
-   * Symptome rapporte le 9 aout 2026 : « en Remote, cela ne prend que
-   * l'anglais ; quand on parle francais, on ne reconnait pas. »
-   *
-   * Le garde-fou existait pour que Conference garde sa propre langue. Or
-   * Conference ne passe jamais par CPRemote.create ni par CPRemote.join :
-   * la condition ne protegeait rien et cassait le cas courant. */
+  // Les appels à distance et les conférences utilisent la même connexion.
+  // Conserver le choix explicite de la salle, même si le sélecteur est fermé.
   function installLangOnJoin(R) {
     const _create = R.create, _join = R.join;
     const avecLangue = (o) => {
-      const c = chosenSpeak();
+      const c = o?.lang && o?.speechLang ? { lang: o.lang, speechLang: o.speechLang } : chosenSpeak();
       const o2 = Object.assign({}, o || {}, c);
       S.myLang = c.lang;
       // Le son ne peut etre deverrouille que dans le geste de l'utilisateur.
@@ -998,13 +1005,16 @@
     // propre jeton. Le créole est géré par speakText (voie ElevenLabs).
     if (typeof window.speakCallTTS === 'function' && !window.speakCallTTS.__cpm) {
       const patched = function (text, langCode, _creds, onDone) {
+        const session = typeof twoWaySessionId === 'undefined' ? null : twoWaySessionId;
+        const allowed = () => (typeof callTtsEnabled === 'undefined' || callTtsEnabled) &&
+          (session === null || session === twoWaySessionId);
         let pending;
         try {
           // Voix personnelle du locuteur (opt-in « Personal Voice »), fournie par
           // index.html ; null sinon. Sans cela le voiceId était perdu en Two-Way.
           const voiceId = (typeof window !== 'undefined' && typeof window.twoWayVoiceId === 'function')
             ? window.twoWayVoiceId() : null;
-          pending = speakText(text, shortCode(langCode), voiceId);
+          pending = speakText(text, shortCode(langCode), voiceId, false, allowed);
         }
         catch (e) { console.warn('[cp-meet]', e); }
         Promise.resolve(pending).then(
@@ -1019,7 +1029,12 @@
     // Conference — speakConf(text, langCode)
     if (typeof window.speakConf === 'function' && !window.speakConf.__cpm) {
       const patched = function (text, langCode) {
-        try { speakText(text, shortCode(langCode)); } catch (e) { console.warn('[cp-meet]', e); }
+        const session = typeof confSession === 'undefined' ? null : confSession;
+        const attendee = typeof confAttendeeActive !== 'undefined' && confAttendeeActive;
+        const attendeeId = S.selfId;
+        const allowed = () => attendee ? confAttendeeActive && S.selfId === attendeeId && !S.ttsMuted :
+          (session === null || session === confSession);
+        try { speakText(text, shortCode(langCode), null, false, allowed); } catch (e) { console.warn('[cp-meet]', e); }
       };
       patched.__cpm = true;
       window.speakConf = patched;
@@ -1173,6 +1188,17 @@
   }
 
   const chat = [];
+  let chatSession = 0;
+  function resetChat() {
+    ++chatSession;
+    chat.length = 0;
+    S.unread = 0;
+    renderBadge();
+    const input = document.getElementById('cpmInput');
+    if (input) input.value = '';
+    const body = document.getElementById('cpmBody');
+    if (body) body.textContent = '';
+  }
 
   function toggle(on, tab) {
     S.open = (on === undefined) ? !S.open : !!on;
@@ -1267,6 +1293,8 @@
     if (!text) return;
     input.value = '';
 
+    const session = chatSession, room = window.CPRemote.room, srcLang = S.myLang;
+    if (!room) return;
     chat.push({ mine: true, from: 'You', shown: text, orig: '' });
     render();
 
@@ -1276,7 +1304,8 @@
     if (targets.length) {
       try { translations = await translateText(text, targets); } catch (e) {}
     }
-    send({ type: 'chat', srcLang: S.myLang, text, translations });
+    if (session === chatSession && room === window.CPRemote.room)
+      send({ type: 'chat', srcLang, text, translations });
   }
 
   // Traduction texte via Azure Translator (jeton fourni par le serveur, comme
@@ -1300,7 +1329,7 @@
     if (m.fromId && m.fromId === S.selfId) return; // mon propre message, déjà affiché
     const shown = (m.translations && m.translations[S.myLang]) || m.text || '';
     chat.push({ mine: false, from: m.from || 'Participant', shown, orig: m.text || '' });
-    if (!S.open || S.tab !== 'chat') { S.unread++; renderBadge(); }
+    if (!S.open || S.tab !== 'chat') { S.unread++; renderBadge(); return; }
     render();
   }
 
@@ -1580,9 +1609,15 @@
   async function startVoice() {
     if (S.voiceStream) return true;
     try {
-      S.voiceStream = await navigator.mediaDevices.getUserMedia({
+      const attempt = S.voiceAttempt = {};
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
+      if (S.voiceAttempt !== attempt) {
+        stream.getTracks().forEach(track => track.stop());
+        return false;
+      }
+      S.voiceStream = stream;
     } catch (e) {
       console.warn('[cp-meet] micro refusé pour la vraie voix :', e && e.name);
       return false;
@@ -1600,6 +1635,7 @@
   }
 
   function stopVoice() {
+    S.voiceAttempt = null;
     if (!S.voiceStream) return;
     S.voiceStream.getTracks().forEach(t => t.stop());
     S.voiceStream = null;
@@ -1683,6 +1719,7 @@
   // ── Branchement sur CPRemote ──────────────────────────────────────────
   function handle(type, data) {
     if (type === 'joined') {
+      resetChat();
       S.selfId = data.selfId || null;
       S.roster = data.participants || [];
       S.rosterMax = S.roster.length;
@@ -1751,6 +1788,8 @@
       recordSessionEnd();
       stopVoice();
       stopCam();
+      resetChat();
+      S.selfId = null;
       document.getElementById('cpmFab').classList.remove('on');
       toggle(false);
     }
@@ -1799,7 +1838,7 @@
     // Certaines versions n'exposent que setTTS(v) — v = true signifie « voix active »
     const _setTTS = R.setTTS;
     if (typeof _setTTS === 'function') {
-      R.setTTS = function (v) { S.ttsMuted = !v; return _setTTS.call(R, v); };
+      R.setTTS = function (v) { S.ttsMuted = !v; return _setTTS.call(R, ttsOwned ? false : v); };
     }
 
     // Langue choisie transmise à la création/jonction d'une salle (Remote Call)
@@ -1846,12 +1885,10 @@
     if (typeof _startStream === 'function') {
       R.startAudioStream = function () {
         return startVoice().then(ok => {
-          if (!ok) {
-            console.warn('[cp-meet] WebRTC original voice unavailable; trying legacy transport');
-            try { _startStream.call(R); } catch (e) {}
-          }
+          // A denial or cancellation must never trigger a second capture.
           return ok;
         }).catch(e => {
+          stopVoice();
           console.warn('[cp-meet] original voice startup failed', e);
           return false;
         });

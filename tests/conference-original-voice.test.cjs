@@ -61,3 +61,17 @@ test('view exit and conference stop release the original voice',()=>{
   assert.match(source,/id="confOriginalVoiceBtn"/);
   assert.match(source,/id="attOriginalVoiceBtn"/);
 });
+
+test('late WebRTC microphone permission cannot reopen a stopped session',async()=>{
+  let release,stops=0;
+  const ctx={S:{voiceStream:null,roster:[],peers:new Map()},send(){},navigator:{mediaDevices:{
+    getUserMedia:()=>new Promise(resolve=>{release=resolve})
+  }}};
+  vm.runInNewContext(meet.slice(meet.indexOf('  async function startVoice()'),meet.indexOf('  function peer(id)')),ctx);
+  const operation=ctx.startVoice();
+  ctx.stopVoice();
+  release({getTracks:()=>[{stop(){stops++}}]});
+  assert.equal(await operation,false);
+  assert.equal(stops,1);
+  assert.equal(ctx.S.voiceStream,null);
+});

@@ -38,3 +38,11 @@ test('text/target aliases are accepted', async () => {
   assert.strictEqual(r.status, 200);
   assert.strictEqual(r.json.translation_text, 'Hola');
 });
+
+test('English fallback rejects a copied Creole sentence', async () => {
+  const inputs = 'Mwen renmen ou';
+  const r = await call({ inputs, to: 'en' }, { HT_MT_URL: env.HT_MT_URL, HT_KEY: env.HT_KEY },
+    async () => ({ ok: true, json: async () => [{ translation_text: inputs }] }));
+  assert.equal(r.status, 502);
+  assert.equal(r.json.error, 'translation_source_echo');
+});

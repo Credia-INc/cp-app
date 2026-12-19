@@ -115,6 +115,7 @@
     'en', 'fr', 'es', 'pt', 'de', 'ru', 'it', 'ja',
     'ko', 'ar', 'hi', 'nl', 'pl', 'sv', 'tr', 'sw', 'el', 'vi', 'zh-Hans'
   ]);
+  let htRecording = null;
   function remoteTargetCodes() {
     const requested = [...new Set(state.peers.map(p => p.lang).filter(code =>
       AZURE_TARGETS.has(code) && code !== state.myLang))].sort();
@@ -128,11 +129,11 @@
       next.some((code, i) => code !== state.targetCodes[i]);
   }
   function restartRemoteSpeaking() {
-    if (!state.speakingRequested || !remoteTargetsChanged()) return;
+    if (htRecording || state.myLang === 'ht' || !state.speakingRequested || !remoteTargetsChanged()) return;
     if (state.restartTimer !== null) clearTimeout(state.restartTimer);
     state.restartTimer = setTimeout(() => {
       state.restartTimer = null;
-      if (!state.speakingRequested || !remoteTargetsChanged()) return;
+      if (htRecording || state.myLang === 'ht' || !state.speakingRequested || !remoteTargetsChanged()) return;
       stopSpeaking(true);
       startSpeaking().catch(error => state.onEvent('error', { error: error.message }));
     }, 300);
@@ -141,10 +142,18 @@
   // ── WebSocket connection ─────────────────────────────────────────
   function connect(action, opts = {}) {
     return new Promise((resolve, reject) => {
+      if (state.ws) {
+        stopSpeaking();
+        window.CPRemote.stopAudioStream();
+        state.ws.close();
+        state.room = state.selfId = null;
+        state.peers = [];
+      }
       const ws = new WebSocket(WS_URL);
       state.ws = ws;
 
       ws.onopen = () => {
+        if (state.ws !== ws) return;
         ws.send(JSON.stringify({
           type: action,
           room: opts.room,
@@ -154,6 +163,7 @@
       };
 
       ws.onmessage = (ev) => {
+        if (state.ws !== ws) return;
         let m;
         try { m = JSON.parse(ev.data); } catch { return; }
 
@@ -191,7 +201,11 @@
       };
 
       ws.onclose = () => {
+        reject(new Error('Connection closed before joining'));
+        if (state.ws !== ws) return;
+        state.ws = null;
         stopSpeaking();
+        window.CPRemote.stopAudioStream();
         state.room = null;
         state.peers = [];
         state.selfId = null;
@@ -202,20 +216,46 @@
   }
 
   // ── STT + translation → broadcast to room ───────────────────────
-  async function startSpeaking() {
+  function publish(original, translations, srcLang = state.myLang) {
+    state.onEvent('final', { original, translations, srcLang });
+    if (state.ws?.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify({
+        type: 'utterance', srcLang, original, translations,
+        voiceId: state.myVoiceId || undefined
+      }));
+    }
+  }
+
+  async function startSpeaking(auto = false) {
     const session = ++state.speechSession;
     state.speakingRequested = true;
     if(state.restartTimer !== null) {
       clearTimeout(state.restartTimer);
       state.restartTimer = null;
     }
-    // Until a verified Creole STT/translation provider is integrated, do not
-    // pretend that a French locale recognizes Kreyol.
-    if (state.myLang === 'ht' || state.mySpeechLang === 'fr-HT') {
-      const error = new Error('Haitian Creole microphone recognition is not yet available.');
-      state.speakingRequested = false;
-      state.onEvent('error', { error: error.message });
-      throw error;
+    if (auto || state.myLang === 'ht' || state.mySpeechLang === 'fr-HT') {
+      htRecording?.cancel();
+      htRecording = CPKreyol.record({
+        auto,
+        onDetectionUnavailable(){
+          if(session === state.speechSession) state.onEvent('detectionUnavailable', {});
+        },
+        targets: () => state.peers.map(p => p.lang).filter(code => AZURE_TARGETS.has(code) || code === 'ht'),
+        onStart: () => state.onEvent('creoleStatus', { label: auto ? 'Tap to detect (10s max)' : 'Tap to translate Kreyòl (10s max)' }),
+        onSend: () => state.onEvent('creoleStatus', { label: 'Translating… Tap to cancel' }),
+        onResult(text, values, source) {
+          if (session !== state.speechSession) return;
+          if (auto) window.showToast?.('Detected: ' + source);
+          publish(text, Object.fromEntries(values), source);
+          stopSpeaking();
+        },
+        onError(error) {
+          if (session !== state.speechSession) return;
+          stopSpeaking();
+          window.showToast?.(error.message);
+        }
+      });
+      return;
     }
     let creds;
     try { creds = await getAzureToken(); }
@@ -263,19 +303,23 @@
     };
 
     // Final recognized sentence → broadcast with full translations
+    let pending = Promise.resolve();
     rec.recognized = (_s, e) => {
       if(rec !== state.recognizer || session !== state.speechSession) return;
       if (e.result.reason !== SpeechSDK.ResultReason.TranslatedSpeech || !e.result.text) return;
       const translations = {};
       targets.forEach(l => { translations[l] = e.result.translations.get(l); });
-      state.onEvent('final', { original: e.result.text, translations });
-      state.ws?.send(JSON.stringify({
-        type: 'utterance',
-        srcLang: state.myLang,
-        original: e.result.text,
-        translations,
-        voiceId: state.myVoiceId || undefined,
-      }));
+      const text = e.result.text;
+      const source = state.myLang;
+      const needsHt = state.peers.some(p => p.lang === 'ht');
+      pending = pending.then(async () => {
+        if (session !== state.speechSession) return;
+        if (needsHt) {
+          try { translations.ht = await CPKreyol.translate(text, source, 'ht'); }
+          catch { if (session === state.speechSession) window.showToast?.('Kreyòl translation unavailable'); }
+        }
+        if (session === state.speechSession) publish(text, translations);
+      });
     };
 
     rec.canceled = (_sender, event) => {
@@ -297,6 +341,11 @@
 
   function stopSpeaking(preserveRequest = false) {
     ++state.speechSession;
+    if (htRecording) {
+      htRecording.cancel();
+      htRecording = null;
+      state.onEvent('creoleStatus', { label: 'Tap to speak', done: true });
+    }
     if(!preserveRequest) state.speakingRequested = false;
     if(state.restartTimer !== null) {
       clearTimeout(state.restartTimer);
@@ -316,12 +365,21 @@
   let audioStream = null;
   let _rekeyInterval = null;   // periodic MediaRecorder restart for late joiners
 
+  let captureId = 0;
   async function startAudioStream() {
+    stopAudioStream();
+    const id = captureId, socket = state.ws;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
     try {
-      audioStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, sampleRate: 24000 }
       });
 
+      if (id !== captureId || socket !== state.ws || socket.readyState !== WebSocket.OPEN) {
+        stream.getTracks().forEach(track => track.stop());
+        return false;
+      }
+      audioStream = stream;
       const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']
         .find(t => MediaRecorder.isTypeSupported(t)) || 'audio/webm';
 
@@ -334,9 +392,11 @@
         let chunkIndex = 0;
         mediaRecorder = new MediaRecorder(audioStream, { mimeType, audioBitsPerSecond: 24000 });
 
+        const recorder = mediaRecorder;
         mediaRecorder.ondataavailable = async (e) => {
           if (e.data.size === 0 || state.ws?.readyState !== WebSocket.OPEN) return;
           const buf = await e.data.arrayBuffer();
+          if (id !== captureId || recorder !== mediaRecorder || socket !== state.ws || socket.readyState !== WebSocket.OPEN) return;
           const bytes = new Uint8Array(buf);
           let binary = '';
           bytes.forEach(b => { binary += String.fromCharCode(b); });
@@ -367,14 +427,17 @@
           startRecorder();
         }
       }, 10000);
-
+      return true;
     } catch (err) {
+      if (id !== captureId) return false;
+      stopAudioStream();
       console.warn('[CPRemote] Audio stream error:', err);
       state.onEvent('audio_error', { error: err.message });
     }
   }
 
   function stopAudioStream() {
+    ++captureId;
     if (_rekeyInterval) { clearInterval(_rekeyInterval); _rekeyInterval = null; }
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
       mediaRecorder.stop();
@@ -406,7 +469,7 @@
     fr: 'fr-FR-VivienneMultilingualNeural', en: 'en-US-GuyNeural',
     es: 'es-MX-JorgeNeural',   de: 'de-DE-ConradNeural',
     pt: 'pt-BR-AntonioNeural',  ar: 'ar-SA-HamedNeural',
-    zh: 'zh-CN-YunxiNeural',    ja: 'ja-JP-KeitaNeural',
+    zh: 'zh-CN-YunxiNeural', 'zh-Hans': 'zh-CN-YunxiNeural',    ja: 'ja-JP-KeitaNeural',
     ko: 'ko-KR-InJoonNeural',   ru: 'ru-RU-DmitryNeural',
     hi: 'hi-IN-MadhurNeural',   it: 'it-IT-DiegoNeural',
     nl: 'nl-NL-MaartenNeural',  pl: 'pl-PL-MarekNeural',
@@ -414,6 +477,27 @@
     sw: 'sw-KE-RafikiNeural',   el: 'el-GR-NestorasNeural',
     vi: 'vi-VN-NamMinhNeural',
   };
+
+  // Revue ChatGPT: bound playback completion, including missing onended.
+  function playRemoteSource(source) {
+    return new Promise((resolve) => {
+      let done = false;
+      let timer;
+      const finish = (failed, startFailed = false) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        source.onended = null;
+        if (failed) { try { source.stop(); } catch (_) {} }
+        try { source.disconnect(); } catch (_) {}
+        if (failed) console.warn('[CPRemote] Playback interrupted');
+        resolve(!startFailed);
+      };
+      source.onended = () => finish(false);
+      timer = setTimeout(() => finish(true), source.buffer.duration * 1000 + 2000);
+      try { source.start(0); } catch (_) { finish(true, true); }
+    });
+  }
 
   function speakTranslation(m) {
     if (!state.ttsEnabled) return;
@@ -438,9 +522,10 @@
                 const psrc = ctx.createBufferSource();
                 psrc.buffer = pdec;
                 psrc.connect(ctx.destination);
-                psrc.onended = resolve;
-                psrc.start(0);
-                return;
+                if (await playRemoteSource(psrc)) {
+                  resolve();
+                  return;
+                }
               }
             } catch (_) { /* fall back to the standard voice below */ }
           }
@@ -461,15 +546,15 @@
             const src = ctx.createBufferSource();
             src.buffer = decoded;
             src.connect(ctx.destination);
-            src.onended = resolve;
-            src.start(0);
+            await playRemoteSource(src);
+            resolve();
             return;
           }
           // Azure TTS REST API — bypass SDK's internal AudioContext (which starts suspended)
-          const creds = await getAzureToken();
-          const voice = TTS_VOICES[lang];
-          if (!voice) { console.warn('[CPRemote] Unsupported TTS language:', lang); resolve(); return; }
+          const voice = Object.hasOwn(TTS_VOICES, lang) ? TTS_VOICES[lang] : null;
+          if (!voice) { console.warn('[CPRemote] TTS language unavailable'); resolve(); return; }
           const locale = voice.split('-').slice(0, 2).join('-');
+          const creds = await getAzureToken();
           const escaped = text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
           const ssml = `<speak version='1.0' xml:lang='${locale}'><voice name='${voice}'>${escaped}</voice></speak>`;
           const r = await fetch(`https://${creds.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
@@ -488,8 +573,8 @@
           const src = ctx.createBufferSource();
           src.buffer = decoded;
           src.connect(ctx.destination);
-          src.onended = resolve;
-          src.start(0);
+          await playRemoteSource(src);
+          resolve();
       } catch (err) {
         console.warn('[CPRemote] TTS error:', err);
         resolve();
@@ -499,6 +584,10 @@
 
   // ── Change language mid-call ─────────────────────────────────────
   function setLanguage(shortCode, speechCode) {
+    if (state.myLang !== shortCode && state.speakingRequested) {
+      stopSpeaking();
+      state.onEvent('creoleStatus', { label: 'Tap to speak', done: true });
+    }
     state.myLang = shortCode;
     state.mySpeechLang = speechCode;
     state.ws?.send(JSON.stringify({ type: 'lang', lang: shortCode }));
@@ -509,11 +598,12 @@
     create:          (o) => { Object.assign(state, mapOpts(o)); return connect('create'); },
     join:            (code, o) => { Object.assign(state, mapOpts(o)); return connect('join', { room: code }); },
     startSpeaking,
+    finishTurn: () => htRecording?.finish(),
     stopSpeaking,
     startAudioStream,
     stopAudioStream,
     setLanguage,
-    leave:           () => { stopSpeaking(); stopAudioStream(); state.ws?.close(); },
+    leave:           () => { stopSpeaking(); window.CPRemote.stopAudioStream(); state.ws?.close(); },
     on:              (cb) => { state.onEvent = cb; },
     setTTS:          (v) => { state.ttsEnabled = !!v; },
     setVoiceId:      (id) => { state.myVoiceId = id || null; },

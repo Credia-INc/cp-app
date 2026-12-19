@@ -27,7 +27,9 @@ function runWrapper(windowObj) {
 test('wrapper passes the voice id from window.twoWayVoiceId to speakText', async () => {
   const r = runWrapper({ twoWayVoiceId: () => 'VOICE123456' });
   r.invoke('Bonjour', 'fr', null, () => {});
-  assert.deepEqual(r.calls[0], ['Bonjour', 'fr', 'VOICE123456']);
+  assert.deepEqual(r.calls[0].slice(0,3), ['Bonjour', 'fr', 'VOICE123456']);
+  assert.equal(typeof r.calls[0][4], 'function');
+  assert.equal(r.calls[0][4](), true);
 });
 
 test('wrapper passes null when Personal Voice is off or the hook is missing', () => {
