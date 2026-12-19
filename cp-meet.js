@@ -303,6 +303,7 @@
    * aussi ce qui garantit qu'on ne parle jamais deux fois en même temps.
    * ──────────────────────────────────────────────────────────────────── */
   function playBytes(buf, mime) {
+    const allowed = arguments[2] || (() => true);
     return new Promise((resolve) => {
       let a, url, guard, veille, done = false, lastPosition = 0, lastProgress = 0;
       const finish = (abort = false) => {
@@ -322,7 +323,7 @@
         resolve();
       };
       try {
-        if (!buf || !buf.byteLength) return resolve();
+        if (!allowed() || !buf || !buf.byteLength) return resolve();
         a = ensureAudioEl();
         url = URL.createObjectURL(new Blob([buf], { type: mime || 'audio/mpeg' }));
         duckVoices(true);
@@ -334,6 +335,7 @@
         // A progressing long utterance is not a stalled utterance.
         guard = setInterval(() => {
           if (done) return;
+          if (!allowed()) return finish(true);
           const now = performance.now();
           if (a.ended) return finish();
           const position = a.currentTime;
@@ -397,8 +399,9 @@
   // passait par AudioContext, qui souffre du même blocage iOS que le SDK.
   const HT_TTS = 'https://cp-app-rho.vercel.app/api/ht-tts';
 
-  function speakCreole(text) {
+  function speakCreole(text, allowed = () => true) {
     ttsQueue = ttsQueue.then(async () => {
+      if (!allowed()) return;
       try {
         const r = await fetch(HT_TTS, {
           method: 'POST',
@@ -406,7 +409,7 @@
           body: JSON.stringify({ text }),
         });
         if (!r.ok) throw new Error('Kreyòl audio unavailable');
-        await playBytes(await r.arrayBuffer());
+        await playBytes(await r.arrayBuffer(), null, allowed);
       } catch (e) {
         window.showToast?.('Kreyòl audio unavailable. Read the translation on screen.');
       }
@@ -419,39 +422,46 @@
   // En cas d'échec on retombe sur la voix standard — jamais d'erreur bloquante.
   const VOICE_TTS = 'https://cp-app-rho.vercel.app/api/voice-tts';
 
-  function speakPersonal(text, lang, voiceId) {
+  function speakPersonal(text, lang, voiceId, allowed = () => true) {
     ttsQueue = ttsQueue.then(async () => {
+      if (!allowed()) return;
       try {
         const r = await fetch(VOICE_TTS, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text, voice_id: voiceId }),
         });
-        if (r.ok) { await playBytes(await r.arrayBuffer()); return; }
+        if (r.ok) { await playBytes(await r.arrayBuffer(), null, allowed); return; }
         console.warn('[cp-meet] voix personnelle indisponible :', r.status);
       } catch (e) {
         console.warn('[cp-meet] voix personnelle :', e && e.message);
       }
       // Repli : voix standard. Non attendu (il se range lui-même dans la file),
       // et sans anti-doublon puisque la phrase a déjà été enregistrée.
-      speakText(text, lang, null, true);
+      speakText(text, lang, null, true, allowed);
     });
     return ttsQueue;
   }
 
   function speakText(text, lang, voiceId, sansDoublon) {
-    if (!text) return;
+    const allowed = arguments[4] || (() => true);
+    if (!allowed() || !text) return;
+    lang = String(lang || '').toLowerCase().split('-')[0];
+    if (lang !== 'ht' && !Object.prototype.hasOwnProperty.call(TTS_VOICES, lang)) {
+      diagAudio('voice language unavailable', null);
+      return;
+    }
     if (!sansDoublon && alreadySpoken(text)) return;
-    if (voiceId && String(lang || '').toLowerCase().split('-')[0] !== 'ht') return speakPersonal(text, lang, voiceId);
-    if (String(lang || '').toLowerCase().split('-')[0] === 'ht') return speakCreole(text);
+    if (voiceId && String(lang || '').toLowerCase().split('-')[0] !== 'ht') return speakPersonal(text, lang, voiceId, allowed);
+    if (String(lang || '').toLowerCase().split('-')[0] === 'ht') return speakCreole(text, allowed);
     if (!window.SpeechSDK) return;
     ttsQueue = ttsQueue.then(() => new Promise(async (resolve) => {
       try {
+        if (!allowed()) return resolve();
         const { token, region } = await azureCreds();
+        if (!allowed()) return resolve();
         const cfg = SpeechSDK.SpeechConfig.fromAuthorizationToken(token, region);
-        const voice = TTS_VOICES[lang];
-        if (!voice) { resolve(); return; }
-        cfg.speechSynthesisVoiceName = voice;
+        cfg.speechSynthesisVoiceName = TTS_VOICES[lang];
         cfg.speechSynthesisOutputFormat =
           SpeechSDK.SpeechSynthesisOutputFormat.Audio16Khz32KBitRateMonoMp3;
 
@@ -462,7 +472,7 @@
         synth.__cpmInterne = true;
         synth.speakTextAsync(text, (r) => {
           synth.close();
-          playBytes(r && r.audioData).then(resolve);
+          playBytes(r && r.audioData, null, allowed).then(resolve);
         }, (err) => { console.warn('[cp-meet] TTS:', err); synth.close(); resolve(); });
       } catch (err) {
         console.warn('[cp-meet] TTS init:', err && err.message);
@@ -988,17 +998,16 @@
     // propre jeton. Le créole est géré par speakText (voie ElevenLabs).
     if (typeof window.speakCallTTS === 'function' && !window.speakCallTTS.__cpm) {
       const patched = function (text, langCode, _creds, onDone) {
-        if (typeof callTtsEnabled !== 'undefined' && !callTtsEnabled) {
-          if (typeof onDone === 'function') onDone();
-          return;
-        }
+        const session = typeof twoWaySessionId === 'undefined' ? null : twoWaySessionId;
+        const allowed = () => (typeof callTtsEnabled === 'undefined' || callTtsEnabled) &&
+          (session === null || session === twoWaySessionId);
         let pending;
         try {
           // Voix personnelle du locuteur (opt-in « Personal Voice »), fournie par
           // index.html ; null sinon. Sans cela le voiceId était perdu en Two-Way.
           const voiceId = (typeof window !== 'undefined' && typeof window.twoWayVoiceId === 'function')
             ? window.twoWayVoiceId() : null;
-          pending = speakText(text, shortCode(langCode), voiceId);
+          pending = speakText(text, shortCode(langCode), voiceId, false, allowed);
         }
         catch (e) { console.warn('[cp-meet]', e); }
         Promise.resolve(pending).then(
