@@ -1092,7 +1092,7 @@ let remoteOriginalVoice = false;
 // Per-sender audio streams: Map<senderName → {audioEl,mediaSource,sourceBuffer,pendingBufs,initBuf,mimeType}>
 // Supports unlimited simultaneous speakers without conflict.
 let _rcStreams = new Map();
-let _rcPrevPeerCount = 0;  // for detecting new joiners in roster
+let remoteVoiceAttempt = 0;
 let _rcAudioCtx = null;
 function getRCAudioCtx() {
   if (!_rcAudioCtx) _rcAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -1296,7 +1296,8 @@ function showMicError(msg){
     bar.style.cssText = 'position:fixed;left:12px;right:12px;bottom:84px;z-index:9999;background:#3b1d21;border:1px solid #a33;border-radius:12px;padding:12px 14px;color:#ffd9dc;font-size:13px;line-height:1.5;box-shadow:0 8px 24px rgba(0,0,0,.45);';
     document.body.appendChild(bar);
   }
-  bar.innerHTML = '<b>&#9888; ' + msg + '</b><span style="float:right;cursor:pointer;opacity:.7;padding-left:12px" onclick="this.parentNode.remove()">&times;</span>';
+  bar.innerHTML = '<b></b><span style="float:right;cursor:pointer;opacity:.7;padding-left:12px" onclick="this.parentNode.remove()">&times;</span>';
+  bar.querySelector('b').textContent = '⚠ ' + msg;
   clearTimeout(window.__micErrT);
   window.__micErrT = setTimeout(()=>{ const b=document.getElementById('micErrBar'); if(b) b.remove(); }, 15000);
 }
@@ -1306,7 +1307,7 @@ function showMicError(msg){
 function toggleOriginalVoice(){
   if(!remoteMode) return;
   remoteOriginalVoice = !remoteOriginalVoice;
-  localStorage.setItem('lq_realVoice', remoteOriginalVoice ? '1' : '0');
+  const attempt = ++remoteVoiceAttempt;
   const btn = document.getElementById('voiceBtn');
   const lbl = document.getElementById('voiceLabel');
   if(remoteOriginalVoice){
@@ -1315,13 +1316,17 @@ function toggleOriginalVoice(){
     btn.style.boxShadow = '0 8px 24px rgba(34,197,94,0.4)';
     lbl.textContent = 'Real Voice';
     CPRemote.setTTS(false);
-    CPRemote.startAudioStream();
+    CPRemote.startAudioStream().then(started=>{
+      if(started || attempt !== remoteVoiceAttempt || !remoteMode || !remoteOriginalVoice) return;
+      toggleOriginalVoice();
+      showToast('Original voice unavailable. Check microphone permission.');
+    });
   } else {
     btn.textContent = '🔇';
     btn.style.background = '';
     btn.style.boxShadow = '';
     lbl.textContent = 'TTS Voice';
-    CPRemote.setTTS(true);
+    CPRemote.setTTS(callTtsEnabled);
     CPRemote.stopAudioStream();
     stopRCAudio();
   }
@@ -1497,6 +1502,7 @@ function startHtTurn(side, sessionId){
   label.textContent = 'Opening microphone…';
   htTurn = window.CPKreyol.record({
     auto,
+    onDetectionUnavailable(){ document.getElementById('autoSpeech').checked = false; },
     targets(source){
       if(auto && source !== a && source !== b) throw new Error('Detected ' + source + '. Speak one of the two selected languages.');
       target = source === a ? b : a;
@@ -2081,6 +2087,7 @@ async function startConference(options = {}){
     btn.textContent = 'Opening microphone…';
     confHtTurn = CPKreyol.record({
       auto,
+      onDetectionUnavailable(){ document.getElementById('autoConf').checked = false; },
       targets(source){
         const requested = [document.getElementById('confVoiceSel').value, ...CPRemote.peers.map(p => p.lang)];
         if(!auto) return confTargetSet(requested, confLang.name);
@@ -2474,10 +2481,12 @@ function enterRemoteCall(room, isHost){
     }
   } catch(e){}
   CPRemote.setTTS(callTtsEnabled);
-  // Auto-restore Real Voice preference
-  if(localStorage.getItem('lq_realVoice') === '1'){
-    setTimeout(()=>{ if(remoteMode && !remoteOriginalVoice) toggleOriginalVoice(); }, 800);
-  }
+  // Sharing the microphone requires a fresh action in each room.
+  ++remoteVoiceAttempt;
+  const voiceButton = document.getElementById('voiceBtn');
+  voiceButton.textContent = '🔇';
+  voiceButton.style.background = voiceButton.style.boxShadow = '';
+  document.getElementById('voiceLabel').textContent = 'TTS Voice';
   document.getElementById('remoteModal').classList.remove('open');
   showCall();
   document.getElementById('callTitle').textContent = 'Remote Call · ' + room;
@@ -2689,6 +2698,7 @@ CPRemote.on((type, data) => {
     animateWave(false);
     if(type === 'error') showToast(data.error || 'Speech recognition unavailable');
   }
+  if(type === 'detectionUnavailable' && remoteMode) document.getElementById('autoSpeech').checked = false;
   if(type === 'creoleStatus' && remoteMode){
     document.getElementById('micLabel').textContent = data.label;
     if(data.done){
@@ -2735,13 +2745,7 @@ CPRemote.on((type, data) => {
       if(document.getElementById('origB').textContent.startsWith('Waiting'))
         document.getElementById('origB').textContent = (other.name||'Participant') + ' joined — both can now speak.';
     }
-    // If a new device joins and we're streaming Real Voice, restart to send a fresh
-    // init segment — this ensures late joiners receive the codec header and can play.
-    if(remoteOriginalVoice && peers.length > _rcPrevPeerCount){
-      CPRemote.stopAudioStream();
-      setTimeout(()=>{ if(remoteOriginalVoice) CPRemote.startAudioStream(); }, 300);
-    }
-    _rcPrevPeerCount = peers.length;
+    // WebRTC offers the current track to newcomers without reopening the mic.
   }
   if(type === 'invite'){
     openRemoteModal();

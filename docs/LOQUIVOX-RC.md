@@ -28,11 +28,19 @@ Base main 2fc01da. Les quatre têtes GitHub sont des ancêtres de la candidate.
 
 Cocher « Auto-detect speech » avant de démarrer le micro. Toucher à nouveau pour envoyer ou attendre 10 secondes. En Two-Way, choisir deux langues différentes. Le résultat détermine le sens et le côté du locuteur. Une troisième langue est refusée. En Remote et Conference, la langue détectée accompagne le message, avec six cibles distinctes au maximum. Une seule langue est traitée par enregistrement.
 
-Option désactivée par défaut. L’audio est envoyé à Whisper via /api/ht-asr?detect=1 avec la clé serveur OPENAI_API_KEY existante. Transcription et identification utilisent une seule requête. La reconnaissance et les traductions peuvent être facturées en utilisation réelle. Si la détection manque, revenir au mode manuel. Aucun repli automatique vers le moteur monolingue.
+Option désactivée par défaut. L’audio est envoyé à Whisper via /api/ht-asr?detect=1 avec la clé serveur OPENAI_API_KEY existante. Transcription et identification utilisent une seule requête. La reconnaissance et les traductions peuvent être facturées en utilisation réelle. En cas de panne, de délai dépassé (30 s) ou de réponse invalide, la case est désactivée pour le tour suivant. Vérifier la langue et réenregistrer. Aucun renvoi automatique du son. Une langue indéterminée (422) permet de réessayer en détection automatique.
 
 302 tests locaux réussis après ajout de la détection. Les 20 langues sont couvertes par des réponses simulées, dont le créole et le chinois (cible zh-Hans). Chromium avec micro et services simulés, relais local réel en Remote, profil anglais et message détecté en créole. Vérifier sur de vrais enregistrements les confusions français/créole, le mandarin, les tours courts et les accents. La langue détectée ne garantit ni le dialecte ni l’identité du locuteur.
 
 Claude vérifie Remote et les interruptions. ChatGPT contre-vérifie les voix et les traductions. Consigner sur #108 les appareils, réseaux, version et résultats. Sur deux appareils dont Safari iPhone et deux réseaux, tester les trois modes, chaque paire créole dans les deux sens, accents, chiffres et noms propres avec des locuteurs compétents. Vérifier à l'écoute le mandarin, le silence si la voix manque, les changements de langue, la coupure pendant la lecture, la reconnexion et l'absence de reprises tardives. Relever médiane et p95 de fin de parole à premier son. Suspendre la publication si une langue est substituée, si le micro reste bloqué ou si des paroles sont perdues. Christopher décide du déploiement après validation.
+
+### Contre-expertise et endurance
+
+- [CI de 9aaf614](https://github.com/Credia-INc/cp-app/actions/runs/50494734998). Après contre-expertise, 312 tests locaux. Les 380 directions passent dans le proxy de traduction et dans le client Two-Way avec détection simulée. Vérifications des paramètres, affichage et code de langue transmis à la synthèse. Aucune note de qualité linguistique ne peut en être déduite.
+- Les copies « Mwen Renmen Ou » et « Please Help Me » étaient acceptées. Elles sont désormais rejetées sur les deux fournisseurs. La liste limitée des noms composés vérifiés peut entraîner des refus pour des noms inconnus.
+- 100 remplacements de connexion et 1 000 messages de chat simulés. Nettoyage des pistes tardives, des messages et des brouillons au changement de salle. Partage de la voix originale sur action explicite dans chaque salle. Aucune deuxième capture après un refus.
+- Avec le relais local démarré, lancer `node tests/relay-latency.cjs 10000`. 10 000 messages synthétiques sur 10 000 reçus, p50 0,042 ms, p95 0,110 ms, p99 0,275 ms. Test en rafale sur boucle locale. Endurance sur plusieurs heures, consommation mémoire mobile et qualité sur réseaux distincts restent à vérifier.
+- La détection continue reste à évaluer. Un classement forcé parmi des langues candidates risquerait de substituer une autre langue au créole. Conserver le choix manuel et les tours enregistrés pour cette candidate.
 
 ## Restauration
 

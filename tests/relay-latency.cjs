@@ -14,6 +14,8 @@ async function receive(socket, type) {
   }
 }
 async function run() {
+  const count = Number(process.argv[2] || 100);
+  assert(Number.isInteger(count) && count >= 1 && count <= 100000);
   const a = new WebSocket(url);
   const b = new WebSocket(url);
   try {
@@ -23,7 +25,7 @@ async function run() {
     b.send(JSON.stringify({ type: 'join', name: 'B', room, lang: 'fr' }));
     assert.equal((await receive(b, 'joined')).participants.length, 2);
     const samples = [];
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < count; i++) {
       const [sender, receiver, srcLang, to] = i % 2 ? [a,b,'ht','fr'] : [b,a,'fr','ht'];
       const message = { type: 'utterance', srcLang, original: String(i), translations: { [to]: String(i) } };
       const start = performance.now();
@@ -35,8 +37,9 @@ async function run() {
       assert.deepEqual(actual.translations, message.translations);
     }
     samples.sort((x,y) => x-y);
+    const percentile = p => samples[Math.ceil(count * p) - 1];
     console.log('Relais local, envoi → réception (ms)', {
-      n: samples.length, p50: samples[49], p95: samples[94], p99: samples[98]
+      n: samples.length, p50: percentile(.50), p95: percentile(.95), p99: percentile(.99)
     });
   } finally { a.terminate(); b.terminate(); }
 }

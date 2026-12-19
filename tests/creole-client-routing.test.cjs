@@ -155,3 +155,35 @@ for(const source of ['ht','zh-Hans','es']) test('automatic Two-Way direction '+s
   assert.equal(r.c.activeSpeaker,source==='ht'?'A':'B');
   assert.deepEqual(r.handoffs,[source==='ht'?'B':'A']);
 });
+
+test('380 detected Two-Way directions in one client, including repeated speakers',async()=>{
+ const r=setup('English','A',true);
+ r.c.document.getElementById('autoSpeech').checked=true;
+ r.c.showToast=()=>{};
+ r.c.activeSpeaker='A';
+ let from,to,count=0;
+ r.c.fetch=async(url,opts)=>{
+   if(url.endsWith('?detect=1'))return {ok:true,json:async()=>({language:from,text:'sample'})};
+   assert.deepEqual(JSON.parse(opts.body),{inputs:'sample',from,to});
+   return {ok:true,json:async()=>({translation_text:'result '+to})};
+ };
+ const all=Object.entries(maps.LANG_TRANS);
+ for(const [sourceName,src] of all)for(const [targetName,dst] of all){
+   if(src===dst)continue;
+   from=src;to=dst;
+   const reverse=count%2===1;
+   r.c.currentLangA.name=reverse?targetName:sourceName;
+   r.c.currentLangB.name=reverse?sourceName:targetName;
+   await r.start();
+   r.recorder.ondataavailable({data:new Blob(['x'.repeat(150)])});
+   await r.recorder.stop();
+   assert.equal(r.errors.length,0);
+   assert.deepEqual(r.tts[count],{text:'result '+to,code:to});
+   assert.equal(r.handoffs[count],reverse?'A':'B');
+   assert.equal(r.c.isListening,false);
+   count++;
+ }
+ assert.equal(count,380);
+ assert.equal(r.tts.length,count);
+ assert.equal(r.recognizers.length,0);
+});

@@ -1188,6 +1188,17 @@
   }
 
   const chat = [];
+  let chatSession = 0;
+  function resetChat() {
+    ++chatSession;
+    chat.length = 0;
+    S.unread = 0;
+    renderBadge();
+    const input = document.getElementById('cpmInput');
+    if (input) input.value = '';
+    const body = document.getElementById('cpmBody');
+    if (body) body.textContent = '';
+  }
 
   function toggle(on, tab) {
     S.open = (on === undefined) ? !S.open : !!on;
@@ -1282,6 +1293,8 @@
     if (!text) return;
     input.value = '';
 
+    const session = chatSession, room = window.CPRemote.room, srcLang = S.myLang;
+    if (!room) return;
     chat.push({ mine: true, from: 'You', shown: text, orig: '' });
     render();
 
@@ -1291,7 +1304,8 @@
     if (targets.length) {
       try { translations = await translateText(text, targets); } catch (e) {}
     }
-    send({ type: 'chat', srcLang: S.myLang, text, translations });
+    if (session === chatSession && room === window.CPRemote.room)
+      send({ type: 'chat', srcLang, text, translations });
   }
 
   // Traduction texte via Azure Translator (jeton fourni par le serveur, comme
@@ -1315,7 +1329,7 @@
     if (m.fromId && m.fromId === S.selfId) return; // mon propre message, déjà affiché
     const shown = (m.translations && m.translations[S.myLang]) || m.text || '';
     chat.push({ mine: false, from: m.from || 'Participant', shown, orig: m.text || '' });
-    if (!S.open || S.tab !== 'chat') { S.unread++; renderBadge(); }
+    if (!S.open || S.tab !== 'chat') { S.unread++; renderBadge(); return; }
     render();
   }
 
@@ -1595,9 +1609,15 @@
   async function startVoice() {
     if (S.voiceStream) return true;
     try {
-      S.voiceStream = await navigator.mediaDevices.getUserMedia({
+      const attempt = S.voiceAttempt = {};
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
+      if (S.voiceAttempt !== attempt) {
+        stream.getTracks().forEach(track => track.stop());
+        return false;
+      }
+      S.voiceStream = stream;
     } catch (e) {
       console.warn('[cp-meet] micro refusé pour la vraie voix :', e && e.name);
       return false;
@@ -1615,6 +1635,7 @@
   }
 
   function stopVoice() {
+    S.voiceAttempt = null;
     if (!S.voiceStream) return;
     S.voiceStream.getTracks().forEach(t => t.stop());
     S.voiceStream = null;
@@ -1698,6 +1719,7 @@
   // ── Branchement sur CPRemote ──────────────────────────────────────────
   function handle(type, data) {
     if (type === 'joined') {
+      resetChat();
       S.selfId = data.selfId || null;
       S.roster = data.participants || [];
       S.rosterMax = S.roster.length;
@@ -1766,6 +1788,7 @@
       recordSessionEnd();
       stopVoice();
       stopCam();
+      resetChat();
       S.selfId = null;
       document.getElementById('cpmFab').classList.remove('on');
       toggle(false);
@@ -1862,12 +1885,10 @@
     if (typeof _startStream === 'function') {
       R.startAudioStream = function () {
         return startVoice().then(ok => {
-          if (!ok) {
-            console.warn('[cp-meet] WebRTC original voice unavailable; trying legacy transport');
-            try { _startStream.call(R); } catch (e) {}
-          }
+          // A denial or cancellation must never trigger a second capture.
           return ok;
         }).catch(e => {
+          stopVoice();
           console.warn('[cp-meet] original voice startup failed', e);
           return false;
         });

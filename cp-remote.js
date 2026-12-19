@@ -142,10 +142,18 @@
   // ── WebSocket connection ─────────────────────────────────────────
   function connect(action, opts = {}) {
     return new Promise((resolve, reject) => {
+      if (state.ws) {
+        stopSpeaking();
+        window.CPRemote.stopAudioStream();
+        state.ws.close();
+        state.room = state.selfId = null;
+        state.peers = [];
+      }
       const ws = new WebSocket(WS_URL);
       state.ws = ws;
 
       ws.onopen = () => {
+        if (state.ws !== ws) return;
         ws.send(JSON.stringify({
           type: action,
           room: opts.room,
@@ -193,8 +201,11 @@
       };
 
       ws.onclose = () => {
+        reject(new Error('Connection closed before joining'));
         if (state.ws !== ws) return;
+        state.ws = null;
         stopSpeaking();
+        window.CPRemote.stopAudioStream();
         state.room = null;
         state.peers = [];
         state.selfId = null;
@@ -226,6 +237,9 @@
       htRecording?.cancel();
       htRecording = CPKreyol.record({
         auto,
+        onDetectionUnavailable(){
+          if(session === state.speechSession) state.onEvent('detectionUnavailable', {});
+        },
         targets: () => state.peers.map(p => p.lang).filter(code => AZURE_TARGETS.has(code) || code === 'ht'),
         onStart: () => state.onEvent('creoleStatus', { label: auto ? 'Tap to detect (10s max)' : 'Tap to translate Kreyòl (10s max)' }),
         onSend: () => state.onEvent('creoleStatus', { label: 'Translating… Tap to cancel' }),
@@ -351,12 +365,21 @@
   let audioStream = null;
   let _rekeyInterval = null;   // periodic MediaRecorder restart for late joiners
 
+  let captureId = 0;
   async function startAudioStream() {
+    stopAudioStream();
+    const id = captureId, socket = state.ws;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
     try {
-      audioStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, sampleRate: 24000 }
       });
 
+      if (id !== captureId || socket !== state.ws || socket.readyState !== WebSocket.OPEN) {
+        stream.getTracks().forEach(track => track.stop());
+        return false;
+      }
+      audioStream = stream;
       const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']
         .find(t => MediaRecorder.isTypeSupported(t)) || 'audio/webm';
 
@@ -369,9 +392,11 @@
         let chunkIndex = 0;
         mediaRecorder = new MediaRecorder(audioStream, { mimeType, audioBitsPerSecond: 24000 });
 
+        const recorder = mediaRecorder;
         mediaRecorder.ondataavailable = async (e) => {
           if (e.data.size === 0 || state.ws?.readyState !== WebSocket.OPEN) return;
           const buf = await e.data.arrayBuffer();
+          if (id !== captureId || recorder !== mediaRecorder || socket !== state.ws || socket.readyState !== WebSocket.OPEN) return;
           const bytes = new Uint8Array(buf);
           let binary = '';
           bytes.forEach(b => { binary += String.fromCharCode(b); });
@@ -402,14 +427,17 @@
           startRecorder();
         }
       }, 10000);
-
+      return true;
     } catch (err) {
+      if (id !== captureId) return false;
+      stopAudioStream();
       console.warn('[CPRemote] Audio stream error:', err);
       state.onEvent('audio_error', { error: err.message });
     }
   }
 
   function stopAudioStream() {
+    ++captureId;
     if (_rekeyInterval) { clearInterval(_rekeyInterval); _rekeyInterval = null; }
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
       mediaRecorder.stop();
@@ -575,7 +603,7 @@
     startAudioStream,
     stopAudioStream,
     setLanguage,
-    leave:           () => { stopSpeaking(); stopAudioStream(); state.ws?.close(); },
+    leave:           () => { stopSpeaking(); window.CPRemote.stopAudioStream(); state.ws?.close(); },
     on:              (cb) => { state.onEvent = cb; },
     setTTS:          (v) => { state.ttsEnabled = !!v; },
     setVoiceId:      (id) => { state.myVoiceId = id || null; },

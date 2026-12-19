@@ -36,7 +36,7 @@ function setup(fetch) {
   vm.runInNewContext(read('cp-kreyol.js'), {
     window, navigator: { mediaDevices }, SpeechSDK, location: { hostname: 'www.loquivox.app' },
     AbortController, Blob, MediaRecorder: Recorder, fetch,
-    setTimeout(fn, ms) { if (ms === 15000) return 2; assert.equal(ms, 10000); timer = fn; return 1; },
+    setTimeout(fn, ms) { if (ms === 15000 || ms === 30000) return 2; assert.equal(ms, 10000); timer = fn; return 1; },
     clearTimeout(id) { if (id === 1) timer = null; }
   });
   return { ...window.CPKreyol, mediaDevices, stream, timeout: () => timer(),
@@ -133,4 +133,22 @@ test('failed text translation never speaks the source as Haitian Creole', async 
   await tick();
   assert.equal(failure.reason, 3);
   assert.match(failure.errorDetails, /translation unavailable/i);
+});
+
+for (const status of [422,503,200,0]) test('detection failure '+status+' never resends the recording',async()=>{
+  let calls=0,manual=0,errors=0;
+  const h=setup(async()=>{
+    calls++;
+    if(!status) throw Error('offline');
+    return {ok:status===200,status,json:async()=>({text:'missing language'})};
+  });
+  const turn=h.record({auto:true,onDetectionUnavailable(){manual++},onError(){errors++},
+    targets(){assert.fail('no target without a language')},onResult(){assert.fail('no guessed source')}});
+  await tick();
+  turn.finish();
+  await tick();
+  assert.equal(errors,1);
+  assert.equal(calls,1);
+  assert.equal(manual,status===422?0:1);
+  assert.ok(h.released());
 });

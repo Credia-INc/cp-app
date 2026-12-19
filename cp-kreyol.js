@@ -61,7 +61,7 @@
 
   // A turn ends on tap or after ten seconds. Cancelling while the browser
   // asks for permission must also release a stream that arrives later.
-  function record({ auto = false, targets, onStart, onSend, onResult, onError }) {
+  function record({ auto = false, onDetectionUnavailable, targets, onStart, onSend, onResult, onError }) {
     const controller = new AbortController();
     const { signal } = controller;
     let stream, recorder, timer;
@@ -93,17 +93,35 @@
       if (audio.size < 100) throw new Error('No audio recorded.');
       let text, source = 'ht';
       if (auto) {
-        const response = await fetch(api + '/api/ht-asr?detect=1', {
-          method:'POST', headers:{'Content-Type':audio.type}, body:audio, signal
-        });
-        if (!response.ok) throw new Error(response.status === 422
-          ? 'Language unclear or unsupported. Repeat or select manually.'
-          : 'Auto-detection unavailable. Select the language manually.');
-        const result = await response.json();
+        // Fall back for the next turn only. Never retransmit this recording
+        // with a guessed source or send it to a different provider.
+        let result;
+        const deadline = new AbortController();
+        const abort = () => deadline.abort();
+        signal.addEventListener('abort', abort, { once:true });
+        const timeout = setTimeout(abort, 30000);
+        try {
+          const response = await fetch(api + '/api/ht-asr?detect=1', {
+            method:'POST', headers:{'Content-Type':audio.type}, body:audio, signal:deadline.signal
+          });
+          if (response.status === 422) result = null;
+          else {
+            if (!response.ok) throw new Error('Detection unavailable');
+            result = await response.json();
+            if (!result?.language || typeof result.text !== 'string' || !result.text.trim())
+              throw new Error('Invalid detection response');
+          }
+        } catch {
+          if (signal.aborted) return;
+          onDetectionUnavailable?.();
+          throw new Error('Auto-detection unavailable. Check the selected language and record again.');
+        } finally {
+          clearTimeout(timeout);
+          signal.removeEventListener('abort', abort);
+        }
+        if (!result) throw new Error('Language unclear or unsupported. Repeat or select manually.');
         source = result.language;
         text = result.text;
-        if (!source || typeof text !== 'string' || !text.trim())
-          throw new Error('No language detected. Please repeat.');
       } else {
         text = await post('/api/ht-asr', audio, audio.type, 'text', signal);
       }

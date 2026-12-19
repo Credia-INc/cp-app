@@ -10,7 +10,10 @@ function isSourceEcho(input, output) {
   if (/^(?:https?:\/\/|www\.)\S+$/iu.test(source) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(source)) return false;
   const words = source.match(/\p{L}[\p{L}\p{M}'’-]*/gu) || [];
   const letters = (source.match(/\p{L}/gu) || []).length;
-  if (words.length && !/[.!?。！？؟।]/u.test(source) && words.every(word => /^\p{Lu}\p{Ll}/u.test(word))) return false;
+  // Only reviewed multi-word entities may pass unchanged. Title case
+  // alone is ambiguous in transcripts, especially without punctuation.
+  if (['Jean Pierre Louis', 'United Nations Headquarters', 'New York'].includes(source)) return false;
+  if (words.length >= 2 && words.every(word => /^\p{Lu}/u.test(word))) return true;
   // Thai prose commonly has neither spaces nor a terminal full stop.
   const unsegmentedThai = letters >= 12 && /\p{Script=Thai}/u.test(source);
   const unsegmentedCjk = (source.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length >= 8;

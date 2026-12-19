@@ -70,3 +70,59 @@ test('unavailable Azure token and recognizer startup errors surface visibly', ()
   assert.match(source,/rec\.startContinuousRecognitionAsync\(\s*\(\) => \{\},\s*error =>/);
   assert.match(source,/state\.onEvent\('error', \{ error: String\(error \|\| 'Speech recognition could not start'\) \}\)/);
 });
+
+test('100 room replacements close old sockets, reject pending joins and isolate delayed microphone permissions',async()=>{
+  const sockets=[],events=[];
+  let release,stops=0;
+  class Socket {
+    static OPEN=1;
+    constructor(){sockets.push(this);this.readyState=1}
+    send(){}
+    close(){this.readyState=3;queueMicrotask(()=>this.onclose())}
+  }
+  const ctx={window:{addEventListener(){}},WebSocket:Socket,console,clearTimeout,
+    navigator:{mediaDevices:{getUserMedia:()=>new Promise(resolve=>{release=resolve})}}};
+  vm.runInNewContext(source,ctx);
+  const remote=ctx.window.CPRemote;
+  remote.on(type=>events.push(type));
+  const pending=[];
+  for(let i=0;i<100;i++)pending.push(assert.rejects(remote.create({}),/closed before joining/));
+  const joined=remote.join('ROOM',{});
+  sockets.at(-1).onmessage({data:JSON.stringify({type:'joined',room:'ROOM',participants:[]})});
+  await Promise.all([...pending,joined]);
+  assert.equal(sockets.filter(s=>s.readyState===1).length,1);
+  assert.equal(remote.room,'ROOM');
+  const capture=remote.startAudioStream();
+  remote.leave();
+  release({getTracks:()=>[{stop(){stops++}}]});
+  assert.equal(await capture,false);
+  assert.equal(stops,1);
+  assert.equal(remote.room,null);
+  assert.deepEqual(events,['joined','closed']);
+});
+
+test('1000 hidden messages skip rendering, late translation cannot cross rooms',async()=>{
+  const meet=fs.readFileSync(path.join(__dirname,'..','cp-meet.js'),'utf8');
+  const slice=(a,b)=>meet.slice(meet.indexOf(a),meet.indexOf(b,meet.indexOf(a)));
+  const input={value:'private'},body={textContent:'old'};
+  let renders=0,release;
+  const sent=[];
+  const ctx={S:{myLang:'ht',roster:[{lang:'fr'}],open:false,unread:0},
+    window:{CPRemote:{room:'AAAA'}},send:m=>sent.push(m),renderBadge(){},render(){renders++},
+    document:{getElementById:id=>id==='cpmInput'?input:body},
+    translateText:()=>new Promise(resolve=>{release=resolve})};
+  vm.runInNewContext(slice('  const chat = [];','  function toggle(on')+
+    slice('  async function sendChat()', '  // Traduction texte via')+
+    slice('  function onChat(m)', '  // ── Main levée')+';this.messages=chat;',ctx);
+  for(let i=0;i<1000;i++)ctx.onChat({text:String(i)});
+  assert.equal(renders,0);
+  assert.equal(ctx.messages.length,1000);
+  const late=ctx.sendChat();
+  ctx.resetChat();
+  release({fr:'sample'});
+  await late;
+  assert.equal(sent.length,0);
+  assert.equal(ctx.messages.length,0);
+  assert.equal(ctx.S.unread,0);
+  assert.equal(body.textContent,'');
+});

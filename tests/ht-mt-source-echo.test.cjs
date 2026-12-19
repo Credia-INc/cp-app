@@ -94,3 +94,26 @@ test('Azure target metadata is mandatory, including when text differs',async()=>
   assert.equal(status,502); assert.equal(body.translation_text,undefined);
  }
 });
+
+test('capitalization alone cannot confirm an unchanged entity',async()=>{
+ for(const hf of [true,false]) for(const input of ['Mwen Renmen Ou','Please Help Me','Je Vous Aime','Help Me','This Is Unclear']){
+  const r=await invoke('ht','en',input,input,{hf});
+  assert.equal(r.status,502,input);
+  assert.equal(r.body.translation_text,undefined);
+ }
+});
+test('all 380 ordered app routes preserve source and target metadata',async()=>{
+ const all=Object.values(languages);
+ const routes=new Set();
+ for(const from of all) for(const to of all){
+  if(from===to) continue;
+  const result=await invoke(from,to,fixtures[from],fixtures[to]);
+  assert.equal(result.status,200,from+'→'+to);
+  assert.equal(result.body.translation_text,fixtures[to]);
+  const params=new URL(result.calls[0].url).searchParams;
+  assert.equal(params.get('from'),from);
+  assert.equal(params.get('to'),to);
+  routes.add(from+'→'+to);
+ }
+ assert.equal(routes.size,380);
+});
