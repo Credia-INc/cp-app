@@ -95,8 +95,10 @@ test('Creole is never secretly substituted by French', () => {
   assert.doesNotMatch(html,/targetLang === 'ht' \? 'fr' : targetLang/);
   assert.match(html,/currentLangA.name === 'Haitian Creole'\) return startHtTurn\('A',sessionId\)/);
   assert.match(html,/currentLangB.name === 'Haitian Creole'\) return startHtTurn\('B',sessionId\)/);
-  assert.match(html,/fetch\('\/api\/ht-asr'/);
-  assert.match(html,/fetch\('\/api\/ht-mt'/);
+  const kreyol = fs.readFileSync(path.join(__dirname, '..', 'cp-kreyol.js'), 'utf8');
+  assert.match(html, /htTurn = CPKreyol.record/);
+  assert.match(kreyol, /post\('\/api\/ht-asr'/);
+  assert.match(kreyol, /post\('\/api\/ht-mt'/);
 });
 
 test('closing a recognizer never targets a newer instance', () => {

@@ -29,7 +29,9 @@ export default async function handler(req, res) {
   try {
     const chunks = [];
     let size = 0;
-    for await (const chunk of req) {
+    // Some serverless runtimes already consume the raw stream into a Buffer.
+    const source = Buffer.isBuffer(req.body) ? [req.body] : req;
+    for await (const chunk of source) {
       size += chunk.length;
       if (size > maxBytes) return res.status(413).json({ error: 'Audio too large' });
       chunks.push(chunk);

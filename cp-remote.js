@@ -128,11 +128,11 @@
       next.some((code, i) => code !== state.targetCodes[i]);
   }
   function restartRemoteSpeaking() {
-    if (!state.speakingRequested || !remoteTargetsChanged()) return;
+    if (state.myLang === 'ht' || !state.speakingRequested || !remoteTargetsChanged()) return;
     if (state.restartTimer !== null) clearTimeout(state.restartTimer);
     state.restartTimer = setTimeout(() => {
       state.restartTimer = null;
-      if (!state.speakingRequested || !remoteTargetsChanged()) return;
+      if (state.myLang === 'ht' || !state.speakingRequested || !remoteTargetsChanged()) return;
       stopSpeaking(true);
       startSpeaking().catch(error => state.onEvent('error', { error: error.message }));
     }, 300);
@@ -202,6 +202,17 @@
   }
 
   // ── STT + translation → broadcast to room ───────────────────────
+  let htRecording = null;
+  function publish(original, translations) {
+    state.onEvent('final', { original, translations });
+    if (state.ws?.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify({
+        type: 'utterance', srcLang: state.myLang, original, translations,
+        voiceId: state.myVoiceId || undefined
+      }));
+    }
+  }
+
   async function startSpeaking() {
     const session = ++state.speechSession;
     state.speakingRequested = true;
@@ -209,13 +220,24 @@
       clearTimeout(state.restartTimer);
       state.restartTimer = null;
     }
-    // Until a verified Creole STT/translation provider is integrated, do not
-    // pretend that a French locale recognizes Kreyol.
     if (state.myLang === 'ht' || state.mySpeechLang === 'fr-HT') {
-      const error = new Error('Haitian Creole microphone recognition is not yet available.');
-      state.speakingRequested = false;
-      state.onEvent('error', { error: error.message });
-      throw error;
+      htRecording?.cancel();
+      htRecording = CPKreyol.record({
+        targets: () => state.peers.map(p => p.lang).filter(code => AZURE_TARGETS.has(code)),
+        onStart: () => state.onEvent('creoleStatus', { label: 'Tap to translate Kreyòl (10s max)' }),
+        onSend: () => state.onEvent('creoleStatus', { label: 'Translating… Tap to cancel' }),
+        onResult(text, values) {
+          if (session !== state.speechSession) return;
+          publish(text, Object.fromEntries(values));
+          stopSpeaking();
+        },
+        onError(error) {
+          if (session !== state.speechSession) return;
+          stopSpeaking();
+          window.showToast?.(error.message);
+        }
+      });
+      return;
     }
     let creds;
     try { creds = await getAzureToken(); }
@@ -263,19 +285,23 @@
     };
 
     // Final recognized sentence → broadcast with full translations
+    let pending = Promise.resolve();
     rec.recognized = (_s, e) => {
       if(rec !== state.recognizer || session !== state.speechSession) return;
       if (e.result.reason !== SpeechSDK.ResultReason.TranslatedSpeech || !e.result.text) return;
       const translations = {};
       targets.forEach(l => { translations[l] = e.result.translations.get(l); });
-      state.onEvent('final', { original: e.result.text, translations });
-      state.ws?.send(JSON.stringify({
-        type: 'utterance',
-        srcLang: state.myLang,
-        original: e.result.text,
-        translations,
-        voiceId: state.myVoiceId || undefined,
-      }));
+      const text = e.result.text;
+      const source = state.myLang;
+      const needsHt = state.peers.some(p => p.lang === 'ht');
+      pending = pending.then(async () => {
+        if (session !== state.speechSession) return;
+        if (needsHt) {
+          try { translations.ht = await CPKreyol.translate(text, source, 'ht'); }
+          catch { if (session === state.speechSession) window.showToast?.('Kreyòl translation unavailable'); }
+        }
+        if (session === state.speechSession) publish(text, translations);
+      });
     };
 
     rec.canceled = (_sender, event) => {
@@ -297,6 +323,11 @@
 
   function stopSpeaking(preserveRequest = false) {
     ++state.speechSession;
+    if (htRecording) {
+      htRecording.cancel();
+      htRecording = null;
+      state.onEvent('creoleStatus', { label: 'Tap to speak', done: true });
+    }
     if(!preserveRequest) state.speakingRequested = false;
     if(state.restartTimer !== null) {
       clearTimeout(state.restartTimer);
@@ -406,7 +437,7 @@
     fr: 'fr-FR-VivienneMultilingualNeural', en: 'en-US-GuyNeural',
     es: 'es-MX-JorgeNeural',   de: 'de-DE-ConradNeural',
     pt: 'pt-BR-AntonioNeural',  ar: 'ar-SA-HamedNeural',
-    zh: 'zh-CN-YunxiNeural',    ja: 'ja-JP-KeitaNeural',
+    zh: 'zh-CN-YunxiNeural', 'zh-Hans': 'zh-CN-YunxiNeural',    ja: 'ja-JP-KeitaNeural',
     ko: 'ko-KR-InJoonNeural',   ru: 'ru-RU-DmitryNeural',
     hi: 'hi-IN-MadhurNeural',   it: 'it-IT-DiegoNeural',
     nl: 'nl-NL-MaartenNeural',  pl: 'pl-PL-MarekNeural',
@@ -499,6 +530,10 @@
 
   // ── Change language mid-call ─────────────────────────────────────
   function setLanguage(shortCode, speechCode) {
+    if (state.myLang !== shortCode && state.speakingRequested) {
+      stopSpeaking();
+      state.onEvent('creoleStatus', { label: 'Tap to speak', done: true });
+    }
     state.myLang = shortCode;
     state.mySpeechLang = speechCode;
     state.ws?.send(JSON.stringify({ type: 'lang', lang: shortCode }));
@@ -509,6 +544,7 @@
     create:          (o) => { Object.assign(state, mapOpts(o)); return connect('create'); },
     join:            (code, o) => { Object.assign(state, mapOpts(o)); return connect('join', { room: code }); },
     startSpeaking,
+    finishTurn: () => htRecording?.finish(),
     stopSpeaking,
     startAudioStream,
     stopAudioStream,

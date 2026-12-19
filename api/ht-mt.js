@@ -7,6 +7,15 @@
  * Response: { "translation_text": "..." }
  * Keys stay server-side in Vercel env vars — never exposed to the browser.
  */
+// Detect copied sentences without treating isolated names, codes or numbers
+// as failures. Compare Unicode words, ignoring typography but retaining accents.
+function copiedPhrase(source, output) {
+  const words = text => text.normalize('NFC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+  const original = words(source);
+  return /\s/u.test(source.trim()) && original.length > 1 && /\p{L}/u.test(source) &&
+    original.join(' ') === words(output).join(' ');
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -78,6 +87,7 @@ export default async function handler(req, res) {
         // If a provider/mock omits `to`, there is nothing to contradict, so do not fail.
         const echoedTo = typeof t?.to === 'string' ? t.to.toLowerCase() : null;
         if (typeof t?.text !== 'string' || !t.text.trim() || (echoedTo && echoedTo !== to.toLowerCase())) return res.status(502).json({error:'Invalid translation response'});
+        if (copiedPhrase(inputs, t.text)) return res.status(502).json({error:'Translation unchanged'});
         res.status(200).json({ translation_text: t.text });
         return;
       }
@@ -106,6 +116,7 @@ export default async function handler(req, res) {
     if (!r.ok) return res.status(502).json({error:'Translation provider unavailable'});
     const t = (Array.isArray(data) ? data[0] : data)?.translation_text;
     if (typeof t !== 'string' || !t.trim()) return res.status(502).json({error:'Invalid translation response'});
+    if (copiedPhrase(inputs, t)) return res.status(502).json({error:'Translation unchanged'});
     res.status(200).json({translation_text:t});
   } catch (e) {
     res.status(502).json({ error: 'Translation temporarily unavailable' });

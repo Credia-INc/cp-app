@@ -1,65 +1,133 @@
-/* cp-kreyol.js — Vraie voix créole clonée.
- * Enveloppe speakCallTTS et speakConf : pour la cible créole (ht),
- * traduit le texte en kreyòl via /api/ht-mt puis le fait dire par la
- * voix clonée ElevenLabs via /api/ht-tts. Aucune modification du script
- * principal : chargé après lui par une seule balise script dans index.html.
- * Repli : si la chaîne créole échoue, on retombe sur le comportement d'origine.
- */
-(function () {
+// Haitian Creole uses recorded speech and text translation. Audio playback
+// stays in cp-meet.js so a translation is never spoken or translated twice.
+(() => {
   'use strict';
-  if (typeof window === 'undefined') return;
+  const api = location.hostname === 'loquivox.app' || location.hostname === 'www.loquivox.app'
+    ? 'https://cp-app-rho.vercel.app' : '';
 
-  async function toKreyol(frText) {
-    try {
-      const r = await fetch('/api/ht-mt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ inputs: frText, from: 'fr', to: 'ht' })
+  async function post(path, body, type, field, signal) {
+    const response = await fetch(api + path, {
+      method: 'POST', headers: { 'Content-Type': type }, body, signal
+    });
+    const value = response.ok && (await response.json())[field];
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new Error(field === 'text' ? 'No Creole speech recognized. Check the service and retry.'
+        : 'Creole translation unavailable.');
+    }
+    return value.trim();
+  }
+
+  function translate(inputs, from, to, signal) {
+    if (!from || !to || from === to) throw new Error('Select two different languages.');
+    return post('/api/ht-mt', JSON.stringify({ inputs, from, to }),
+      'application/json', 'translation_text', signal);
+  }
+
+  // Isolate per-language failures. Never copy another language into a missing slot.
+  async function translateTurn(text, targets, signal) {
+    const codes = [...new Set(targets)].filter(code => code && code !== 'ht').slice(0, 6);
+    const results = await Promise.allSettled(codes.map(code => translate(text, 'ht', code, signal)));
+    const translations = new Map();
+    results.forEach((result, i) => {
+      if (result.status === 'fulfilled') translations.set(codes[i], result.value);
+    });
+    if (translations.size < codes.length && !signal.aborted) {
+      window.showToast?.('Translation unavailable for ' + codes.filter(c => !translations.has(c)).join(', '));
+    }
+    return translations;
+  }
+
+  // A turn ends on tap or after ten seconds. Cancelling while the browser
+  // asks for permission must also release a stream that arrives later.
+  function record({ targets, onStart, onSend, onResult, onError }) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let stream, recorder, timer;
+    const chunks = [];
+    function release() {
+      clearTimeout(timer);
+      stream?.getTracks().forEach(track => track.stop());
+    }
+    function cancel() {
+      controller.abort();
+      if (recorder?.state === 'recording') recorder.stop();
+      release();
+    }
+    function finish() {
+      if (recorder?.state !== 'recording') return false;
+      recorder.stop();
+      onSend?.();
+      return true;
+    }
+    function fail(error) {
+      if (signal.aborted) return;
+      cancel();
+      onError(error);
+    }
+    async function processTurn() {
+      release();
+      if (signal.aborted) return;
+      const audio = new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type });
+      if (audio.size < 100) throw new Error('No audio recorded.');
+      const text = await post('/api/ht-asr', audio, audio.type, 'text', signal);
+      if (signal.aborted) return;
+      const translations = await translateTurn(text, targets(), signal);
+      if (!signal.aborted) onResult(text, translations);
+    }
+    async function start() {
+      if (!window.MediaRecorder || !navigator.mediaDevices?.getUserMedia)
+        throw new Error('Recording unavailable. Use HTTPS and allow microphone access.');
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } });
+      if (signal.aborted) return release();
+      const mimeType = ['audio/webm', 'audio/mp4', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported(t));
+      recorder = new MediaRecorder(stream, mimeType ? { mimeType } : {});
+      recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+      recorder.onerror = () => fail(new Error('Creole recording failed.'));
+      recorder.onstop = () => processTurn().catch(fail);
+      recorder.start();
+      timer = setTimeout(finish, 10000);
+      onStart?.();
+    }
+    start().catch(fail);
+    return { finish, cancel };
+  }
+
+  // Speech SDK recognizes the actual source only. Submit final sentences to
+  // text translation in order; interim words never trigger paid translations.
+  function toCreole(creds, locale, from) {
+    const cfg = SpeechSDK.SpeechConfig.fromAuthorizationToken(creds.token, creds.region);
+    cfg.speechRecognitionLanguage = locale;
+    const rec = new SpeechSDK.SpeechRecognizer(cfg, SpeechSDK.AudioConfig.fromDefaultMicrophoneInput());
+    const controller = new AbortController();
+    let queue = Promise.resolve();
+    const adapter = {
+      startContinuousRecognitionAsync(ok, fail) { rec.startContinuousRecognitionAsync(ok, fail); },
+      stopContinuousRecognitionAsync(done) {
+        controller.abort();
+        rec.stopContinuousRecognitionAsync(done, done);
+      },
+      close() { controller.abort(); rec.close(); },
+      set authorizationToken(value) { rec.authorizationToken = value; }
+    };
+    rec.recognizing = (_, e) => adapter.recognizing?.(adapter, e);
+    rec.canceled = (_, e) => adapter.canceled?.(adapter, e);
+    rec.recognized = (_, { result }) => {
+      if (result.reason !== SpeechSDK.ResultReason.RecognizedSpeech || !result.text) return;
+      const { signal } = controller;
+      queue = queue.then(async () => {
+        if (signal.aborted) return;
+        const text = result.text;
+        const ht = await translate(text, from, 'ht', signal);
+        if (!signal.aborted) adapter.recognized?.(adapter, { result: {
+          text, reason: SpeechSDK.ResultReason.TranslatedSpeech, translations: new Map([['ht', ht]])
+        } });
+      }).catch(error => {
+        if (!signal.aborted) adapter.canceled?.(adapter, {
+          reason: SpeechSDK.CancellationReason.Error, errorDetails: error.message
+        });
       });
-      if (!r.ok) return null;
-      const j = await r.json();
-      return (j && j.translation_text) ? j.translation_text : null;
-    } catch (e) { console.warn('[kreyol mt]', e); return null; }
-  }
-
-  const origCall = window.speakCallTTS;
-  if (typeof origCall === 'function') {
-    window.speakCallTTS = async function (text, langCode, creds, onDone) {
-      if (langCode === 'ht' && text) {
-        try {
-          const ctx = (typeof getRCAudioCtx === 'function') ? getRCAudioCtx() : null;
-          const kreyol = (await toKreyol(text)) || text;
-          const tts = await fetch('/api/ht-tts?text=' + encodeURIComponent(kreyol));
-          if (tts.ok && ctx) {
-            const buf = await tts.arrayBuffer();
-            const decoded = await ctx.decodeAudioData(buf.slice(0));
-            const src = ctx.createBufferSource();
-            src.buffer = decoded;
-            src.connect(ctx.destination);
-            src.onended = function () { if (onDone) onDone(); };
-            src.start(0);
-            return;
-          }
-        } catch (e) { console.warn('[kreyol call]', e); }
-      }
-      return origCall.call(this, text, langCode, creds, onDone);
     };
+    return adapter;
   }
-
-  const origConf = window.speakConf;
-  if (typeof origConf === 'function') {
-    window.speakConf = function (text, code) {
-      if (code === 'ht' && text) {
-        (async function () {
-          try {
-            const kreyol = (await toKreyol(text)) || text;
-            const a = new Audio('/api/ht-tts?text=' + encodeURIComponent(kreyol));
-            a.play().catch(function () {});
-          } catch (e) { console.warn('[kreyol conf]', e); }
-        })();
-        return;
-      }
-      return origConf.call(this, text, code);
-    };
-  }
+  window.CPKreyol = { record, translate, toCreole };
 })();

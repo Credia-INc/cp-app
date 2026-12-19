@@ -228,10 +228,10 @@
   const TTS_VOICES = {
     fr:'fr-FR-VivienneMultilingualNeural',   en:'en-US-GuyNeural',    es:'es-MX-JorgeNeural',
     de:'de-DE-ConradNeural', pt:'pt-BR-AntonioNeural', ar:'ar-SA-HamedNeural',
-    zh:'zh-CN-YunxiNeural',  ja:'ja-JP-KeitaNeural',   ko:'ko-KR-InJoonNeural',
+    zh:'zh-CN-YunxiNeural', 'zh-Hans':'zh-CN-YunxiNeural',  ja:'ja-JP-KeitaNeural',   ko:'ko-KR-InJoonNeural',
     ru:'ru-RU-DmitryNeural', hi:'hi-IN-MadhurNeural',  it:'it-IT-DiegoNeural',
     nl:'nl-NL-MaartenNeural',pl:'pl-PL-MarekNeural',   sv:'sv-SE-MattiasNeural',
-    tr:'tr-TR-AhmetNeural',  ht:'fr-CA-JeanNeural',    sw:'sw-KE-RafikiNeural',
+    tr:'tr-TR-AhmetNeural',      sw:'sw-KE-RafikiNeural',
     el:'el-GR-NestorasNeural', vi:'vi-VN-NamMinhNeural',
   };
   const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
@@ -405,10 +405,10 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text }),
         });
-        if (!r.ok) { console.warn('[cp-meet] voix créole indisponible :', r.status); return; }
+        if (!r.ok) throw new Error('Kreyòl audio unavailable');
         await playBytes(await r.arrayBuffer());
       } catch (e) {
-        console.warn('[cp-meet] voix créole :', e && e.message);
+        window.showToast?.('Kreyòl audio unavailable. Read the translation on screen.');
       }
     });
     return ttsQueue;
@@ -449,7 +449,9 @@
       try {
         const { token, region } = await azureCreds();
         const cfg = SpeechSDK.SpeechConfig.fromAuthorizationToken(token, region);
-        cfg.speechSynthesisVoiceName = TTS_VOICES[lang] || 'en-US-GuyNeural';
+        const voice = TTS_VOICES[lang];
+        if (!voice) { resolve(); return; }
+        cfg.speechSynthesisVoiceName = voice;
         cfg.speechSynthesisOutputFormat =
           SpeechSDK.SpeechSynthesisOutputFormat.Audio16Khz32KBitRateMonoMp3;
 
@@ -820,7 +822,7 @@
 
   const SPEAK_LANGS = [
     ['fr','fr-FR','Français'],       ['en','en-US','English'],
-    ['pt','pt-BR','Português'],['ht','fr-HT','Kreyòl ayisyen'], ['es','es-ES','Español'],
+    ['ht','ht-HT','Kreyòl ayisyen'], ['es','es-ES','Español'],
     ['de','de-DE','Deutsch'],        ['pt','pt-BR','Português'],
     ['ar','ar-SA','العربية'],        ['zh-Hans','zh-CN','中文'],
     ['ru','ru-RU','Русский'],        ['it','it-IT','Italiano'],
@@ -891,7 +893,7 @@
       el.onclick = () => { try { unlockAudio(); } catch (_) {} setTimeout(majBandeauLangue, 400); };
       (salle || document.body).appendChild(el);
     }
-    const c = chosenSpeak();
+    const c = { lang: S.myLang };
     const nom = (SPEAK_LANGS.find(r => r[0] === c.lang) || [,, c.lang])[2];
     const pret = !!(window.CPAudio && window.CPAudio.ready);
     // Si une lecture a echoue recemment, on dit pourquoi. Un silence sans
@@ -908,24 +910,12 @@
       + detail;
   }
 
-  /* Pourquoi le choix de langue s'applique desormais TOUJOURS.
-   *
-   * La premiere version ne l'appliquait que si le modal Remote Call etait
-   * encore ouvert au moment de l'appel. Condition fragile : le modal se
-   * referme souvent avant que create() ne s'execute, et l'on entre aussi
-   * dans une salle par un lien partage, sans passer par lui. Dans ces cas
-   * mapOpts retombe sur ses valeurs par defaut — lang 'en', speechLang
-   * 'en-US' — et Azure ecoute en anglais quoi que l'on ait choisi.
-   * Symptome rapporte le 9 aout 2026 : « en Remote, cela ne prend que
-   * l'anglais ; quand on parle francais, on ne reconnait pas. »
-   *
-   * Le garde-fou existait pour que Conference garde sa propre langue. Or
-   * Conference ne passe jamais par CPRemote.create ni par CPRemote.join :
-   * la condition ne protegeait rien et cassait le cas courant. */
+  // Les appels à distance et les conférences utilisent la même connexion.
+  // Conserver le choix explicite de la salle, même si le sélecteur est fermé.
   function installLangOnJoin(R) {
     const _create = R.create, _join = R.join;
     const avecLangue = (o) => {
-      const c = chosenSpeak();
+      const c = o?.lang && o?.speechLang ? { lang: o.lang, speechLang: o.speechLang } : chosenSpeak();
       const o2 = Object.assign({}, o || {}, c);
       S.myLang = c.lang;
       // Le son ne peut etre deverrouille que dans le geste de l'utilisateur.
@@ -998,6 +988,10 @@
     // propre jeton. Le créole est géré par speakText (voie ElevenLabs).
     if (typeof window.speakCallTTS === 'function' && !window.speakCallTTS.__cpm) {
       const patched = function (text, langCode, _creds, onDone) {
+        if (typeof callTtsEnabled !== 'undefined' && !callTtsEnabled) {
+          if (typeof onDone === 'function') onDone();
+          return;
+        }
         let pending;
         try {
           // Voix personnelle du locuteur (opt-in « Personal Voice »), fournie par
@@ -1799,7 +1793,7 @@
     // Certaines versions n'exposent que setTTS(v) — v = true signifie « voix active »
     const _setTTS = R.setTTS;
     if (typeof _setTTS === 'function') {
-      R.setTTS = function (v) { S.ttsMuted = !v; return _setTTS.call(R, v); };
+      R.setTTS = function (v) { S.ttsMuted = !v; return _setTTS.call(R, ttsOwned ? false : v); };
     }
 
     // Langue choisie transmise à la création/jonction d'une salle (Remote Call)

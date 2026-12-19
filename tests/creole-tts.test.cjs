@@ -105,3 +105,18 @@ test('remote recognition never requests unsupported Azure Creole target', () => 
   assert.doesNotMatch(remote, /'ht'\s*,\s*'fr'/);
   assert.doesNotMatch(remote, /\['en', 'fr', 'es', 'pt', 'ht', 'de'\]/);
 });
+
+test('remote voice selection covers all non-Creole destinations, including Mandarin', () => {
+  const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  const targets = vm.runInNewContext(read('index.html').match(/const LANG_TRANS = [\s\S]*?};/)[0] + 'Object.values(LANG_TRANS)');
+  for (const file of ['cp-meet.js', 'cp-remote.js']) {
+    const source = read(file);
+    const voices = vm.runInNewContext(source.match(/const TTS_VOICES = [\s\S]*?};/)[0] + 'TTS_VOICES');
+    assert.equal(voices['zh-Hans'], 'zh-CN-YunxiNeural');
+    assert.equal(voices.zh, voices['zh-Hans']);
+    for (const code of targets.filter(c => c !== 'ht')) {
+      assert.equal(voices[code].split('-')[0], code.split('-')[0]);
+    }
+    assert.doesNotMatch(source, /TTS_VOICES\[lang\]\s*\|\|\s*'en-US/);
+  }
+});

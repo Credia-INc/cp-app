@@ -40,6 +40,9 @@ jobs:
             if [ -f "$f" ]; then node --check "$f" && echo "OK  $f"; fi
           done
 
+      - name: Accueil, transcription et cache hors ligne
+        run: node --test tests/home-offline.test.cjs
+
       - name: Vérification de sécurité — jetons Azure
         run: node --test tests/token-guard.test.cjs
 
@@ -57,6 +60,8 @@ jobs:
       - name: Two-Way — segmentation stable (clause stable)
         run: node --test tests/stable-clause.test.cjs      
 
+      - name: Kreyòl — microphone, traduction et annulation
+        run: node --test tests/kreyol-turns.test.cjs tests/ht-mt-reliability.test.cjs
       - name: ASR — limites et confidentialité
         run: node --test tests/ht-asr-hardening.test.cjs
       - name: Two-Way — annulation du microphone
@@ -70,7 +75,7 @@ jobs:
 
       - name: Fichiers essentiels présents
         run: |
-          for f in index.html cp-meet.js cp-remote.js sw.js api/ht-tts.js api/ht-asr.js api/ht-mt.js; do
+          for f in index.html cp-kreyol.js cp-meet.js cp-remote.js sw.js api/ht-tts.js api/ht-asr.js api/ht-mt.js; do
             test -s "$f" || { echo "BLOQUANT — fichier absent ou vide : $f"; exit 1; }
           done
 
