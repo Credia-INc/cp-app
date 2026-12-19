@@ -131,3 +131,27 @@ for (const side of ['A','B']) {
   assert.equal(r.tts.length,0);
  });
 }
+
+for(const source of ['ht','zh-Hans','es']) test('automatic Two-Way direction '+source,async()=>{
+  const r=setup('Chinese','A',true);
+  r.c.document.getElementById('autoSpeech').checked=true;
+  r.c.showToast=()=>{};
+  r.c.activeSpeaker='A';
+  const fetch=r.c.fetch;
+  r.c.fetch=async(url,opts)=>url.endsWith('?detect=1')
+    ? {ok:true,json:async()=>({language:source,text:'sample'})} : fetch(url,opts);
+  await r.start();
+  r.recorder.ondataavailable({data:new Blob(['a'.repeat(150)])});
+  await r.recorder.stop();
+  if(source==='es'){
+    assert.equal(r.calls.length,0);
+    assert.equal(r.tts.length,0);
+    assert.match(r.errors[0],/two selected/);
+    return;
+  }
+  const target=source==='ht'?'zh-Hans':'ht';
+  assert.deepEqual(JSON.parse(r.calls[0].opt.body),{inputs:'sample',from:source,to:target});
+  assert.equal(r.tts[0].code,target);
+  assert.equal(r.c.activeSpeaker,source==='ht'?'A':'B');
+  assert.deepEqual(r.handoffs,[source==='ht'?'B':'A']);
+});

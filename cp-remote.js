@@ -115,6 +115,7 @@
     'en', 'fr', 'es', 'pt', 'de', 'ru', 'it', 'ja',
     'ko', 'ar', 'hi', 'nl', 'pl', 'sv', 'tr', 'sw', 'el', 'vi', 'zh-Hans'
   ]);
+  let htRecording = null;
   function remoteTargetCodes() {
     const requested = [...new Set(state.peers.map(p => p.lang).filter(code =>
       AZURE_TARGETS.has(code) && code !== state.myLang))].sort();
@@ -128,11 +129,11 @@
       next.some((code, i) => code !== state.targetCodes[i]);
   }
   function restartRemoteSpeaking() {
-    if (state.myLang === 'ht' || !state.speakingRequested || !remoteTargetsChanged()) return;
+    if (htRecording || state.myLang === 'ht' || !state.speakingRequested || !remoteTargetsChanged()) return;
     if (state.restartTimer !== null) clearTimeout(state.restartTimer);
     state.restartTimer = setTimeout(() => {
       state.restartTimer = null;
-      if (state.myLang === 'ht' || !state.speakingRequested || !remoteTargetsChanged()) return;
+      if (htRecording || state.myLang === 'ht' || !state.speakingRequested || !remoteTargetsChanged()) return;
       stopSpeaking(true);
       startSpeaking().catch(error => state.onEvent('error', { error: error.message }));
     }, 300);
@@ -204,33 +205,34 @@
   }
 
   // ── STT + translation → broadcast to room ───────────────────────
-  let htRecording = null;
-  function publish(original, translations) {
-    state.onEvent('final', { original, translations });
+  function publish(original, translations, srcLang = state.myLang) {
+    state.onEvent('final', { original, translations, srcLang });
     if (state.ws?.readyState === WebSocket.OPEN) {
       state.ws.send(JSON.stringify({
-        type: 'utterance', srcLang: state.myLang, original, translations,
+        type: 'utterance', srcLang, original, translations,
         voiceId: state.myVoiceId || undefined
       }));
     }
   }
 
-  async function startSpeaking() {
+  async function startSpeaking(auto = false) {
     const session = ++state.speechSession;
     state.speakingRequested = true;
     if(state.restartTimer !== null) {
       clearTimeout(state.restartTimer);
       state.restartTimer = null;
     }
-    if (state.myLang === 'ht' || state.mySpeechLang === 'fr-HT') {
+    if (auto || state.myLang === 'ht' || state.mySpeechLang === 'fr-HT') {
       htRecording?.cancel();
       htRecording = CPKreyol.record({
-        targets: () => state.peers.map(p => p.lang).filter(code => AZURE_TARGETS.has(code)),
-        onStart: () => state.onEvent('creoleStatus', { label: 'Tap to translate Kreyòl (10s max)' }),
+        auto,
+        targets: () => state.peers.map(p => p.lang).filter(code => AZURE_TARGETS.has(code) || code === 'ht'),
+        onStart: () => state.onEvent('creoleStatus', { label: auto ? 'Tap to detect (10s max)' : 'Tap to translate Kreyòl (10s max)' }),
         onSend: () => state.onEvent('creoleStatus', { label: 'Translating… Tap to cancel' }),
-        onResult(text, values) {
+        onResult(text, values, source) {
           if (session !== state.speechSession) return;
-          publish(text, Object.fromEntries(values));
+          if (auto) window.showToast?.('Detected: ' + source);
+          publish(text, Object.fromEntries(values), source);
           stopSpeaking();
         },
         onError(error) {

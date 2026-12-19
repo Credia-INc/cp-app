@@ -24,7 +24,13 @@ Base main 2fc01da. Les quatre têtes GitHub sont des ancêtres de la candidate.
 
 ## Avant autorisation de production
 
-La langue source reste manuelle. L'alternance automatique des tours ne détecte pas la langue. Le tour créole manuel est limité à 10 secondes. La détection linguistique automatique reste ouverte.
+### Détection par tour
+
+Cocher « Auto-detect speech » avant de démarrer le micro. Toucher à nouveau pour envoyer ou attendre 10 secondes. En Two-Way, choisir deux langues différentes. Le résultat détermine le sens et le côté du locuteur. Une troisième langue est refusée. En Remote et Conference, la langue détectée accompagne le message, avec six cibles distinctes au maximum. Une seule langue est traitée par enregistrement.
+
+Option désactivée par défaut. L’audio est envoyé à Whisper via /api/ht-asr?detect=1 avec la clé serveur OPENAI_API_KEY existante. Transcription et identification utilisent une seule requête. La reconnaissance et les traductions peuvent être facturées en utilisation réelle. Si la détection manque, revenir au mode manuel. Aucun repli automatique vers le moteur monolingue.
+
+302 tests locaux réussis après ajout de la détection. Les 20 langues sont couvertes par des réponses simulées, dont le créole et le chinois (cible zh-Hans). Chromium avec micro et services simulés, relais local réel en Remote, profil anglais et message détecté en créole. Vérifier sur de vrais enregistrements les confusions français/créole, le mandarin, les tours courts et les accents. La langue détectée ne garantit ni le dialecte ni l’identité du locuteur.
 
 Claude vérifie Remote et les interruptions. ChatGPT contre-vérifie les voix et les traductions. Consigner sur #108 les appareils, réseaux, version et résultats. Sur deux appareils dont Safari iPhone et deux réseaux, tester les trois modes, chaque paire créole dans les deux sens, accents, chiffres et noms propres avec des locuteurs compétents. Vérifier à l'écoute le mandarin, le silence si la voix manque, les changements de langue, la coupure pendant la lecture, la reconnexion et l'absence de reprises tardives. Relever médiane et p95 de fin de parole à premier son. Suspendre la publication si une langue est substituée, si le micro reste bloqué ou si des paroles sont perdues. Christopher décide du déploiement après validation.
 

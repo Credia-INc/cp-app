@@ -617,6 +617,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
   <!-- Turn indicator (Two-Way Call only) -->
   <div id="turnLabel" style="text-align:center;font-size:13px;color:var(--muted);padding:4px 0 2px;min-height:20px;"></div>
 
+  <label style="text-align:center;display:block;font-size:13px;color:var(--muted);padding:4px"><input type="checkbox" id="autoSpeech" autocomplete="off"> Auto-detect speech · Whisper (10s per turn)</label>
   <!-- Controls -->
   <div class="call-controls">
     <div class="ctrl-btn" onclick="toggleSpeaker()">
@@ -712,6 +713,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
     <button onclick="showConfQR()" style="background:rgba(79,142,247,0.12);border:1px solid var(--accent);color:var(--accent);border-radius:20px;padding:8px 20px;font-size:13px;font-weight:600;cursor:pointer;">📱 Invite attendees — Show QR</button>
   </div>
   <div id="confHint" style="text-align:center;font-size:12.5px;color:var(--muted,#8b93a7);margin-bottom:8px;">🎙 You speak <b id="confSrcLang">English</b> — the room reads you live in every language</div>
+  <label style="text-align:center;display:block;font-size:13px;color:var(--muted);padding:4px"><input type="checkbox" id="autoConf" autocomplete="off"> Auto-detect speech · Whisper (10s per turn)</label>
     <button class="btn btn-primary" id="confBtn" onclick="toggleConference()">▶ Start live session</button>
     <button class="btn btn-outline" id="confOriginalVoiceBtn" type="button" aria-pressed="false"
       onclick="toggleConfOriginalVoice()" style="margin-top:10px;">🎤 Share my original voice (opt-in)</button>
@@ -1439,7 +1441,7 @@ function toggleMic(){
       document.getElementById('micBtn').classList.add('listening');
       document.getElementById('micLabel').textContent='Listening…';
       animateWave(true);
-      ensureMic().then(()=>remoteMode && isListening && CPRemote.startSpeaking()).catch(err=>{
+      ensureMic().then(()=>remoteMode && isListening && CPRemote.startSpeaking(!!document.getElementById('autoSpeech')?.checked)).catch(err=>{
         isListening=false;
         document.getElementById('micBtn').classList.remove('listening');
         document.getElementById('micLabel').textContent='Tap to speak';
@@ -1483,28 +1485,43 @@ function cancelHtTurn(){
   htTurn = null;
 }
 function startHtTurn(side, sessionId){
-  const next = side === 'A' ? 'B' : 'A';
-  document.getElementById('orig'+side).textContent = '';
-  document.getElementById('trans'+side).textContent = '';
-  const target = LANG_TRANS[(side === 'A' ? currentLangB : currentLangA).name];
+  const auto = !!document.getElementById('autoSpeech')?.checked;
+  const a = LANG_TRANS[currentLangA.name], b = LANG_TRANS[currentLangB.name];
+  if(auto && (!a || !b || a === b)) return failTwoWayRecognition(new Error('Select two different languages'),sessionId);
+  if(!auto){
+    document.getElementById('orig'+side).textContent = '';
+    document.getElementById('trans'+side).textContent = '';
+  }
+  let target = side === 'A' ? b : a;
   const label = document.getElementById('micLabel');
   label.textContent = 'Opening microphone…';
   htTurn = window.CPKreyol.record({
-    targets: () => [target],
+    auto,
+    targets(source){
+      if(auto && source !== a && source !== b) throw new Error('Detected ' + source + '. Speak one of the two selected languages.');
+      target = source === a ? b : a;
+      return [target];
+    },
     onStart(){
       if(side === 'A') isListening = true; else isListeningB = true;
       document.getElementById('micBtn').classList.add('listening');
-      label.textContent = 'Tap to translate Kreyòl (10s max)';
+      label.textContent = auto ? 'Tap to detect (10s max)' : 'Tap to translate Kreyòl (10s max)';
       animateWave(true);
     },
     onSend(){ label.textContent = 'Translating…'; animateWave(false); },
     onResult(text, translations){
       if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
       htTurn = null;
+      const actual = target === b ? 'A' : 'B';
+      const next = actual === 'A' ? 'B' : 'A';
+      if(auto){
+        activeSpeaker = actual;
+        showToast('Detected: ' + (actual === 'A' ? currentLangA : currentLangB).name);
+      }
       const translated = translations.get(target);
-      document.getElementById('orig'+side).textContent = text;
-      document.getElementById('trans'+side).textContent = translated || 'Translation unavailable';
-      if(!translated) return failTwoWayRecognition(new Error('Creole translation unavailable'),sessionId);
+      document.getElementById('orig'+actual).textContent = text;
+      document.getElementById('trans'+actual).textContent = translated || 'Translation unavailable';
+      if(!translated) return failTwoWayRecognition(new Error('Translation unavailable'),sessionId);
       if(side === 'A') stopListening(); else stopListeningB();
       speakCallTTS(translated,target,null,()=>switchToSpeaker(next,sessionId));
     },
@@ -1531,7 +1548,7 @@ function checkTwoWayLanguages(sessionId){
 async function startListening(){
   const sessionId = twoWaySessionId;
   if(!checkTwoWayLanguages(sessionId)) return;
-  if(currentLangA.name === 'Haitian Creole') return startHtTurn('A',sessionId);
+  if(document.getElementById('autoSpeech')?.checked || currentLangA.name === 'Haitian Creole') return startHtTurn('A',sessionId);
   try{ await ensureMic(); }
   catch(e){ failTwoWayRecognition(e,sessionId); return; }
   if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
@@ -1650,7 +1667,7 @@ function toggleMicB(){
 async function startListeningB(){
   const sessionId = twoWaySessionId;
   if(!checkTwoWayLanguages(sessionId)) return;
-  if(currentLangB.name === 'Haitian Creole') return startHtTurn('B',sessionId);
+  if(document.getElementById('autoSpeech')?.checked || currentLangB.name === 'Haitian Creole') return startHtTurn('B',sessionId);
   try{ await ensureMic(); }
   catch(e){ failTwoWayRecognition(e,sessionId); return; }
   if(!twoWayAutoRunning || sessionId !== twoWaySessionId) return;
@@ -2058,20 +2075,32 @@ function toggleConference(){
 async function startConference(options = {}){
   const session = ++confSession;
   const btn = document.getElementById('confBtn');
-  if(confLang.name === 'Haitian Creole'){
+  const auto = !!document.getElementById('autoConf')?.checked;
+  if(auto || confLang.name === 'Haitian Creole'){
     confActive = true;
     btn.textContent = 'Opening microphone…';
     confHtTurn = CPKreyol.record({
-      targets: () => confTargetSet([document.getElementById('confVoiceSel').value,
-        ...CPRemote.peers.map(p => p.lang)], confLang.name),
-      onStart(){ highlightConfSpeaker(confLang.name); btn.textContent = 'Tap to translate Kreyòl'; },
-      onSend(){ btn.textContent = 'Translating… Tap to cancel'; },
-      onResult(text, translations){
-        // Fermer le tour enregistré avant d'attacher la lecture à la session suivante.
-        stopConference('🎙 Record next Kreyòl turn', true);
-        addLiveConfLine(text, translations, [...translations.keys()]);
+      auto,
+      targets(source){
+        const requested = [document.getElementById('confVoiceSel').value, ...CPRemote.peers.map(p => p.lang)];
+        if(!auto) return confTargetSet(requested, confLang.name);
+        const name = Object.keys(LANG_TRANS).find(n => LANG_TRANS[n] === source);
+        if(!name) throw new Error('Unsupported language');
+        return [...requested.filter(code => Object.values(LANG_TRANS).includes(code)),
+          LANG_TRANS[confLang.name], ...confTargetSet(requested, name)];
       },
-      onError(error){ stopConference('Retry Kreyòl recording'); showToast(error.message); }
+      onStart(){
+        if(!auto) highlightConfSpeaker(confLang.name);
+        btn.textContent = auto ? 'Tap to detect (10s max)' : 'Tap to translate Kreyòl';
+      },
+      onSend(){ btn.textContent = 'Translating… Tap to cancel'; },
+      onResult(text, translations, source){
+        const speaker = auto ? LANGUAGES.find(l => LANG_TRANS[l.name] === source) : confLang;
+        stopConference(auto ? '🎙 Record next turn' : '🎙 Record next Kreyòl turn', true);
+        if(auto) document.getElementById('confSrcLang').textContent = speaker.name;
+        addLiveConfLine(text, translations, [...translations.keys()], speaker);
+      },
+      onError(error){ stopConference(auto ? 'Retry recording' : 'Retry Kreyòl recording'); showToast(error.message); }
     });
     return;
   }
@@ -2231,7 +2260,7 @@ function clearConfInterim(){
   if(el) el.remove();
 }
 
-function addLiveConfLine(orig, translations, targets){
+function addLiveConfLine(orig, translations, targets, speaker = confLang){
   clearConfInterim();
   let trans = '';
   targets.forEach(t => {
@@ -2241,13 +2270,13 @@ function addLiveConfLine(orig, translations, targets){
   });
   const div = document.createElement('div');
   div.className = 'transcript-line';
-  div.innerHTML = `<span class="t-flag">${confLang.flag}</span><div class="t-content"><div class="t-original">${escapeHtml(orig)}</div>${trans}</div>`;
+  div.innerHTML = `<span class="t-flag">${speaker.flag}</span><div class="t-content"><div class="t-original">${escapeHtml(orig)}</div>${trans}</div>`;
   const tc = document.getElementById('confTranscript');
   tc.appendChild(div);
   tc.scrollTop = tc.scrollHeight;
   const v = document.getElementById('confVoiceSel')?.value;
   if(v){
-    const srcCode = LANG_TRANS[confLang.name];
+    const srcCode = LANG_TRANS[speaker.name];
     let toSpeak = null;
     if(v === srcCode) toSpeak = orig;
     else { try{ toSpeak = translations && translations.get(v); }catch(e){} }
@@ -2257,7 +2286,7 @@ function addLiveConfLine(orig, translations, targets){
   if(currentRoomCode && CPRemote.room){
     const t = {};
     targets.forEach(code => { try { const val = translations.get(code); if(val) t[code]=val; } catch(e){} });
-    try { CPRemote.sendRaw({type:'utterance', srcLang: LANG_TRANS[confLang.name]||'en', original: orig, translations: t}); } catch(e){}
+    try { CPRemote.sendRaw({type:'utterance', srcLang: LANG_TRANS[speaker.name]||'en', original: orig, translations: t}); } catch(e){}
   }
 }
 
@@ -2517,7 +2546,7 @@ function showConfRoomQR(room){
 }
 
 function showConfQR(){
-  if(!confActive && confLang.name !== 'Haitian Creole'){
+  if(!confActive && confLang.name !== 'Haitian Creole' && !document.getElementById('autoConf')?.checked){
     alert('Start the live session first, then share the QR.');
     return;
   }

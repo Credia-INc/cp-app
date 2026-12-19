@@ -6,6 +6,16 @@
  * Receives raw audio bytes, returns { text }.
  * Keys stay server-side in Vercel env vars — never exposed to the browser.
  */
+// Whisper verbose_json returns English language names. Only expose app codes.
+const languages = new Map(Object.entries({
+  english:'en', french:'fr', spanish:'es', german:'de', japanese:'ja',
+  chinese:'zh-Hans', portuguese:'pt', arabic:'ar', russian:'ru', hindi:'hi',
+  korean:'ko', italian:'it', dutch:'nl', polish:'pl', swedish:'sv',
+  turkish:'tr', greek:'el', vietnamese:'vi', swahili:'sw',
+  'haitian creole':'ht', haitian:'ht'
+}));
+for (const code of [...languages.values()]) languages.set(code.split('-')[0], code);
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -22,6 +32,8 @@ export default async function handler(req, res) {
   const timeout = setTimeout(() => controller.abort(), 25000);
   try {
   const openaiKey = process.env.OPENAI_API_KEY;
+  const auto = req.query?.detect === '1';
+  if (auto && !openaiKey) return res.status(503).json({error:'Detection unavailable'});
   const hfUrl = process.env.HT_ASR_URL;
   const hfKey = process.env.HT_KEY;
   if (!openaiKey && !(hfUrl && hfKey)) { res.status(503).json({ error: 'ASR not configured' }); return; }
@@ -44,7 +56,8 @@ export default async function handler(req, res) {
       const form = new FormData();
       form.append('file', new Blob([body], { type: ct }), 'audio.' + ext);
       form.append('model', 'whisper-1');
-      form.append('language', 'ht');
+      if (auto) form.append('response_format', 'verbose_json');
+      else form.append('language', 'ht');
       const r = await fetch('https://api.openai.com/v1/audio/transcriptions', {
         method: 'POST',
         signal: controller.signal,
@@ -53,11 +66,19 @@ export default async function handler(req, res) {
       });
       if (r.ok) {
         const j = await r.json();
+        if (auto) {
+          const language = languages.get(String(j.language || '').trim().toLowerCase());
+          if (!language || typeof j.text !== 'string' || !j.text.trim() ||
+              (j.segments?.length && j.segments.every(s => s.no_speech_prob >= 0.8))) {
+            return res.status(422).json({error:'Unrecognized speech or unsupported language'});
+          }
+          return res.status(200).json({text:j.text.trim(), language});
+        }
         res.status(200).json({ text: j.text || '' });
         return;
       }
       console.error('[ht-asr] Whisper failed', r.status);
-      if (!(hfUrl && hfKey)) {
+      if (auto || !(hfUrl && hfKey)) {
         res.status(502).json({ error: 'ASR provider unavailable' });
         return;
       }
