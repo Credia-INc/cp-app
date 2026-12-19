@@ -112,3 +112,22 @@ test('helper deadline aborts transport and releases its timer',async()=>{
  const pending=c.window.CPTranslation.translate('Hello','en','ht');timeout();
  await assert.rejects(pending,/aborted/);assert.equal(signal.aborted,true);assert.equal(cleared,true);
 });
+
+for (const side of ['A','B']) {
+ test(side + ': a late partial cannot overwrite a newer turn', async () => {
+  const r=setup('French',side);
+  await r.start();
+  r.c.twoWaySessionId++;
+  r.recognizers[0].recognizing(null,{result:{text:'late'}});
+  const el=r.nodes['orig'+side];
+  assert.equal(el.innerHTML,'');
+  assert.equal(el.textContent,'');
+ });
+ test(side + ': an unsupported source never selects a default voice', async () => {
+  const r=setup('Unknown',side);
+  await r.start();
+  assert.equal(r.errors.length,1);
+  assert.equal(r.recognizers.length,0);
+  assert.equal(r.tts.length,0);
+ });
+}

@@ -154,6 +154,7 @@
       };
 
       ws.onmessage = (ev) => {
+        if (state.ws !== ws) return;
         let m;
         try { m = JSON.parse(ev.data); } catch { return; }
 
@@ -191,6 +192,7 @@
       };
 
       ws.onclose = () => {
+        if (state.ws !== ws) return;
         stopSpeaking();
         state.room = null;
         state.peers = [];

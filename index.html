@@ -1549,7 +1549,8 @@ async function startListening(){
       const tk = await getCpToken();
       if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListening) return;
       const sourceLang = LANG_TRANS[currentLangA.name];
-      const targetLang = LANG_TRANS[currentLangB.name] || 'fr';
+      const targetLang = LANG_TRANS[currentLangB.name];
+      if(!sourceLang || !targetLang || !LANG_SPEECH[currentLangA.name]) throw new Error('Unsupported speech language');
       const configType = targetLang === 'ht' ? SpeechSDK.SpeechConfig : SpeechSDK.SpeechTranslationConfig;
       const speechConfig = tk.isKey
         ? configType.fromSubscription(tk.token, tk.region)
@@ -1568,9 +1569,12 @@ async function startListening(){
 
       // Show interim results as user speaks
       azureRecognizer.recognizing = (s, e) => {
-        if(e.result.text){
-          document.getElementById('origA').innerHTML = e.result.text + '<span class="cursor-blink"></span>';
-        }
+        if(!live() || mtPending || !e.result.text) return;
+        const el = document.getElementById('origA');
+        el.textContent = e.result.text;
+        const cursor = document.createElement('span');
+        cursor.className = 'cursor-blink';
+        el.appendChild(cursor);
       };
 
       // Final result with translation + TTS playback — keep listening after each phrase
@@ -1663,7 +1667,8 @@ async function startListeningB(){
       const tk = await getCpToken();
       if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListeningB) return;
       const sourceLang = LANG_TRANS[currentLangB.name];
-      const targetLang = LANG_TRANS[currentLangA.name] || 'en';
+      const targetLang = LANG_TRANS[currentLangA.name];
+      if(!sourceLang || !targetLang || !LANG_SPEECH[currentLangB.name]) throw new Error('Unsupported speech language');
       const configType = targetLang === 'ht' ? SpeechSDK.SpeechConfig : SpeechSDK.SpeechTranslationConfig;
       const speechConfig = tk.isKey
         ? configType.fromSubscription(tk.token, tk.region)
@@ -1680,7 +1685,12 @@ async function startListeningB(){
       let mtPending = false;
 
       azureRecognizerB.recognizing = (s, e) => {
-        if(e.result.text) document.getElementById('origB').innerHTML = e.result.text + '<span class="cursor-blink"></span>';
+        if(!live() || mtPending || !e.result.text) return;
+        const el = document.getElementById('origB');
+        el.textContent = e.result.text;
+        const cursor = document.createElement('span');
+        cursor.className = 'cursor-blink';
+        el.appendChild(cursor);
       };
       azureRecognizerB.recognized = async (s, e) => {
         if(!twoWayAutoRunning || sessionId !== twoWaySessionId || !isListeningB || azureRecognizerB !== activeRecognizerB) return;
@@ -2641,6 +2651,14 @@ CPRemote.on((type, data) => {
       if(view.translated && view.text) speakConf(view.text, confJoinLang.code);
     }
     return;
+  }
+  if(remoteMode && (type === 'error' || type === 'closed')){
+    if(isListening) CPRemote.stopSpeaking();
+    isListening = false;
+    document.getElementById('micBtn').classList.remove('listening');
+    document.getElementById('micLabel').textContent = type === 'closed' ? 'Disconnected' : 'Tap to retry';
+    animateWave(false);
+    if(type === 'error') showToast(data.error || 'Speech recognition unavailable');
   }
   if(type === 'creoleStatus' && remoteMode){
     document.getElementById('micLabel').textContent = data.label;
