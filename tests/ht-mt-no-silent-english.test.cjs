@@ -44,5 +44,5 @@ test('English fallback rejects a copied Creole sentence', async () => {
   const r = await call({ inputs, to: 'en' }, { HT_MT_URL: env.HT_MT_URL, HT_KEY: env.HT_KEY },
     async () => ({ ok: true, json: async () => [{ translation_text: inputs }] }));
   assert.equal(r.status, 502);
-  assert.equal(r.json.error, 'Translation unchanged');
+  assert.equal(r.json.error, 'translation_source_echo');
 });

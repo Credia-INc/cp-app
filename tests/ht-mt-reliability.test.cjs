@@ -31,7 +31,7 @@ test('reject copied Creole sentences across all 19 destinations', async () => {
       }));
       assert.equal(new URL(calls[0].url).searchParams.get('to'),to);
       assert.equal(out.status,502);
-      assert.equal(out.body.error,'Translation unchanged');
+      assert.equal(out.body.error,'translation_source_echo');
       assert.equal(out.body.translation_text,undefined);
     }
   }
