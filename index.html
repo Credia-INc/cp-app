@@ -2057,8 +2057,9 @@ async function startConference(options = {}){
       onStart(){ highlightConfSpeaker(confLang.name); btn.textContent = 'Tap to translate Kreyòl'; },
       onSend(){ btn.textContent = 'Translating… Tap to cancel'; },
       onResult(text, translations){
-        addLiveConfLine(text, translations, [...translations.keys()]);
+        // Fermer le tour enregistré avant d'attacher la lecture à la session suivante.
         stopConference('🎙 Record next Kreyòl turn', true);
+        addLiveConfLine(text, translations, [...translations.keys()]);
       },
       onError(error){ stopConference('Retry Kreyòl recording'); showToast(error.message); }
     });

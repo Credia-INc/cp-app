@@ -6,7 +6,7 @@ const source=fs.readFileSync(require.resolve('../cp-meet.js'),'utf8');
 const section=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)+1));
 function setup({defer=false}={}){
  let finishFetch;const requests=[],played=[],voices=[],diagnostics=[];
- const c={window:{SpeechSDK:true,twoWayVoiceId:()=>null},Promise,console,
+ const c={setTimeout,clearTimeout,window:{SpeechSDK:true,twoWayVoiceId:()=>null},Promise,console,
   callTtsEnabled:true,twoWaySessionId:7,
   HT_TTS:'/api/ht-tts',ttsQueue:Promise.resolve(),alreadySpoken:()=>false,
   TTS_VOICES:{en:'en-US-GuyNeural',fr:'fr-FR-VivienneMultilingualNeural',zh:'zh-CN-YunxiNeural'},
@@ -56,4 +56,31 @@ test('playback guard stops the single player after mute and releases queue',asyn
  vm.runInNewContext(section('  function playBytes(buf, mime) {','  /* ── Anti-doublon'),c);
  const p=c.playBytes(new Uint8Array([1]),null,()=>allowed);allowed=false;interval();await p;
  assert.equal(paused,1);assert.equal(revoked,1);assert.equal(audio.onended,null);
+});
+
+for (const cancel of [false, true]) test('personal voice failure waits for standard playback before handoff, cancel=' + cancel, async () => {
+ const {c,voices}=setup();
+ c.VOICE_TTS='/api/voice-tts';
+ c.window.twoWayVoiceId=()=> 'TEST';
+ c.fetch=async()=>({ok:false,status:503});
+ const events=[];
+ let release;
+ c.playBytes=async (_bytes,_mime,allowed)=>{
+   events.push('start');
+   await new Promise(resolve=>{release=resolve});
+   events.push(allowed()?'end':'cancel');
+ };
+ c.wrapper('Bonjour','fr',null,()=>events.push('done'));
+ await tick();
+ assert.deepEqual(events,['start']);
+ assert.deepEqual(voices,['fr-FR-VivienneMultilingualNeural']);
+ if(cancel)c.twoWaySessionId++;
+ c.window.twoWayVoiceId=()=>null;
+ c.playBytes=async()=>{events.push('next')};
+ c.wrapper('Hello','en',null,()=>events.push('done2'));
+ await tick();
+ assert.deepEqual(events,['start']);
+ release();
+ await tick();
+ assert.deepEqual(events,['start',cancel?'cancel':'end','done','next','done2']);
 });

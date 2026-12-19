@@ -36,7 +36,7 @@ jobs:
 
       - name: Syntaxe JavaScript
         run: |
-          for f in cp-remote.js cp-meet.js; do
+          for f in cp-remote.js cp-meet.js cp-kreyol.js sw.js; do
             if [ -f "$f" ]; then node --check "$f" && echo "OK  $f"; fi
           done
 
@@ -71,7 +71,7 @@ jobs:
       - name: ht-mt - refus des phrases source inchangees (hors reseau)
         run: node --test tests/ht-mt-source-echo.test.cjs
       - name: Audio - langue explicite et annulation
-        run: node --test tests/audio-language-guard.test.cjs
+        run: node --test tests/audio-language-guard.test.cjs tests/audio-progress-watchdog.test.cjs
       - name: Creole - routage client oriente sans double traduction
         run: node --test tests/creole-client-routing.test.cjs
       - name: Two-Way - etiquette de tour synchronisee
